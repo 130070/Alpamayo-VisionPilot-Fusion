@@ -1,5 +1,7 @@
+import ast
 import gc
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -28,12 +30,13 @@ INFERENCE_T0_US = [5_100_000, 7_100_000, 9_100_000, 11_100_000, 13_100_000]
 OUTPUT_FPS = 5
 REQUIRED_FREE_MIB = 30_000
 
-OUT_DIR = Path("outputs/alpamayo_10s")
-CACHE_PATH = OUT_DIR / "alpamayo_10s_sliding_results.pt"
-INPUT_VIDEO_PATH = OUT_DIR / "alpamayo_10s_input.mp4"
-RESULT_VIDEO_PATH = OUT_DIR / "alpamayo_10s_result.mp4"
-POSTER_PATH = OUT_DIR / "alpamayo_10s_result_poster.png"
-META_PATH = OUT_DIR / "alpamayo_10s_meta.json"
+NUM_TRAJ_SAMPLES = int(os.environ.get("ALPAMAYO_NUM_TRAJ_SAMPLES", "4"))
+OUT_DIR = Path("outputs/alpamayo_fusion_v11")
+CACHE_PATH = OUT_DIR / "alpamayo_fusion_v11_results.pt"
+INPUT_VIDEO_PATH = OUT_DIR / "alpamayo_fusion_v11_input.mp4"
+RESULT_VIDEO_PATH = OUT_DIR / "alpamayo_fusion_v11_result.mp4"
+POSTER_PATH = OUT_DIR / "alpamayo_fusion_v11_poster.png"
+META_PATH = OUT_DIR / "alpamayo_fusion_v11_meta.json"
 
 CAMERA_FEATURES = [
     (0, "cross_left", "camera_cross_left_120fov", (1, 0)),
@@ -70,20 +73,43 @@ def query_gpu() -> tuple[int | None, int | None]:
         return None, None
 
 
-def plain_cot(value):
+def plain_cot(value, selected_index: int = 0):
     if hasattr(value, "tolist"):
         value = value.tolist()
     while isinstance(value, (list, tuple)) and len(value) == 1:
         value = value[0]
-    if isinstance(value, str) and value.startswith("['") and value.endswith("']"):
-        value = value[2:-2]
+    if isinstance(value, str) and value.startswith("["):
+        try:
+            value = ast.literal_eval(value)
+        except (SyntaxError, ValueError):
+            pass
+    if isinstance(value, (list, tuple)) and value:
+        value = value[min(selected_index, len(value) - 1)]
     return str(value)
 
 
-def min_ade(pred_xyz: torch.Tensor, gt_xyz: torch.Tensor) -> float:
+def trajectory_metrics(pred_xyz: torch.Tensor, gt_xyz: torch.Tensor) -> dict:
     gt_xy = gt_xyz[0, 0, :, :2].numpy().T
     pred_xy_all = pred_xyz.numpy()[0, 0, :, :, :2].transpose(0, 2, 1)
-    return float(np.linalg.norm(pred_xy_all - gt_xy[None, ...], axis=1).mean(-1).min())
+    sample_ades = np.linalg.norm(pred_xy_all - gt_xy[None, ...], axis=1).mean(-1)
+    sample_count = pred_xy_all.shape[0]
+    pairwise = np.zeros((sample_count, sample_count), dtype=np.float64)
+    for first in range(sample_count):
+        for second in range(first + 1, sample_count):
+            distance = float(
+                np.linalg.norm(pred_xy_all[first] - pred_xy_all[second], axis=0).mean()
+            )
+            pairwise[first, second] = distance
+            pairwise[second, first] = distance
+    selected = int(np.argmin(pairwise.mean(axis=1)))
+    return {
+        "selected_sample_index": selected,
+        "selected_ade_m": float(sample_ades[selected]),
+        "min_ade_m": float(sample_ades.min()),
+        "sample_ades_m": [float(value) for value in sample_ades],
+        "trajectory_spread_m": float(pairwise[selected].mean()),
+        "num_traj_samples": int(sample_count),
+    }
 
 
 def run_sliding_inference(model=None, processor=None, avdi=None) -> dict:
@@ -94,6 +120,7 @@ def run_sliding_inference(model=None, processor=None, avdi=None) -> dict:
         "segment_duration_s": SEGMENT_DURATION_S,
         "inference_t0_us": INFERENCE_T0_US,
         "navigation_instruction": NAV_TEXT,
+        "requested_num_traj_samples": NUM_TRAJ_SAMPLES,
         "results": [],
     }
     if CACHE_PATH.exists():
@@ -102,10 +129,13 @@ def run_sliding_inference(model=None, processor=None, avdi=None) -> dict:
             loaded.get("clip_id") == CLIP_ID
             and loaded.get("inference_t0_us") == INFERENCE_T0_US
             and loaded.get("navigation_instruction") == NAV_TEXT
+            and loaded.get("requested_num_traj_samples") == NUM_TRAJ_SAMPLES
         ):
             cache = loaded
             for result in cache["results"]:
-                result["cot"] = plain_cot(result["cot"])
+                result["cot"] = plain_cot(
+                    result["cot"], int(result.get("selected_sample_index", 0))
+                )
             torch.save(cache, CACHE_PATH)
             print(f"Resuming cache with {len(cache['results'])}/{len(INFERENCE_T0_US)} windows", flush=True)
 
@@ -170,30 +200,48 @@ def run_sliding_inference(model=None, processor=None, avdi=None) -> dict:
                 "cuda",
             )
             torch.cuda.manual_seed_all(42 + index)
-            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-                pred_xyz, _pred_rot, extra = model.sample_trajectories_from_data_with_vlm_rollout(
-                    data=model_inputs,
-                    top_p=0.98,
-                    temperature=0.6,
-                    num_traj_samples=1,
-                    max_generation_length=256,
-                    return_extra=True,
-                )
+            sample_count = NUM_TRAJ_SAMPLES
+            while True:
+                try:
+                    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+                        pred_xyz, _pred_rot, extra = model.sample_trajectories_from_data_with_vlm_rollout(
+                            data=model_inputs,
+                            top_p=0.98,
+                            temperature=0.6,
+                            num_traj_samples=sample_count,
+                            max_generation_length=256,
+                            return_extra=True,
+                        )
+                    break
+                except RuntimeError as exc:
+                    if "out of memory" not in str(exc).lower() or sample_count == 1:
+                        raise
+                    fallback = max(1, sample_count // 2)
+                    print(
+                        f"CUDA OOM with {sample_count} samples; retrying with {fallback}",
+                        flush=True,
+                    )
+                    sample_count = fallback
+                    torch.cuda.empty_cache()
+                    gc.collect()
 
             pred_cpu = pred_xyz.cpu()
+            metrics = trajectory_metrics(pred_cpu, data["ego_future_xyz"].cpu())
             result = {
                 "t0_us": t0_us,
                 "history_xyz": data["ego_history_xyz"].cpu(),
                 "gt_xyz": data["ego_future_xyz"].cpu(),
                 "pred_xyz": pred_cpu,
-                "cot": plain_cot(extra["cot"][0]),
-                "min_ade_m": min_ade(pred_cpu, data["ego_future_xyz"].cpu()),
+                "cot": plain_cot(extra["cot"][0], metrics["selected_sample_index"]),
+                **metrics,
             }
             cache["results"].append(result)
             cache["results"].sort(key=lambda x: int(x["t0_us"]))
             torch.save(cache, CACHE_PATH)
             print(
-                f"Saved window t0={t0_us / 1e6:.1f}s, minADE={result['min_ade_m']:.4f} m, "
+                f"Saved window t0={t0_us / 1e6:.1f}s, "
+                f"selectedADE={result['selected_ade_m']:.4f} m, "
+                f"best-of-{result['num_traj_samples']}={result['min_ade_m']:.4f} m, "
                 f"CoC={result['cot']}",
                 flush=True,
             )
@@ -282,13 +330,18 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, f, max_width: int) -> list[s
 def trajectory_panel(result: dict) -> np.ndarray:
     history = result["history_xyz"][0, 0, :, :2].numpy()
     gt = result["gt_xyz"][0, 0, :, :2].numpy()
-    pred = result["pred_xyz"][0, 0, 0, :, :2].numpy()
+    predictions = result["pred_xyz"][0, 0, :, :, :2].numpy()
+    selected_index = int(result.get("selected_sample_index", 0))
+    pred = predictions[selected_index]
 
     fig = plt.figure(figsize=(6.4, 2.4), dpi=100)
     ax = fig.add_subplot(111)
     ax.plot(history[:, 0], history[:, 1], color="0.5", linewidth=2.0, label="history")
     ax.plot(gt[:, 0], gt[:, 1], color="tab:red", linewidth=2.5, label="ground truth")
-    ax.plot(pred[:, 0], pred[:, 1], color="tab:blue", linewidth=2.5, label="prediction")
+    for index, candidate in enumerate(predictions):
+        if index != selected_index:
+            ax.plot(candidate[:, 0], candidate[:, 1], color="lightskyblue", linewidth=1.1, alpha=0.65)
+    ax.plot(pred[:, 0], pred[:, 1], color="tab:blue", linewidth=2.8, label="selected medoid")
     ax.scatter([0], [0], marker="^", color="black", s=55, label="ego at t0")
     ax.set_aspect("equal", adjustable="datalim")
     ax.grid(True, alpha=0.3)
@@ -297,7 +350,8 @@ def trajectory_panel(result: dict) -> np.ndarray:
     ax.set_ylabel("y (m)", fontsize=8)
     ax.tick_params(labelsize=7)
     ax.set_title(
-        f"Prediction at t={result['t0_us'] / 1e6:.1f}s | minADE={result['min_ade_m']:.3f}m",
+        f"t={result['t0_us'] / 1e6:.1f}s | selectedADE={result.get('selected_ade_m', result['min_ade_m']):.3f}m "
+        f"| best-of-{result.get('num_traj_samples', 1)}={result['min_ade_m']:.3f}m",
         fontsize=10,
     )
     fig.subplots_adjust(left=0.10, right=0.98, top=0.86, bottom=0.18)
@@ -401,7 +455,9 @@ def processed_front_frame(
     context: dict,
     mini_plot: np.ndarray,
 ) -> np.ndarray:
-    pred_t0 = result["pred_xyz"][0, 0, 0].numpy()
+    all_pred_t0 = result["pred_xyz"][0, 0].numpy()
+    selected_index = int(result.get("selected_sample_index", 0))
+    pred_t0 = all_pred_t0[selected_index]
     gt_t0 = result["gt_xyz"][0, 0].numpy()
     left_t0, right_t0 = trajectory_corridor(pred_t0)
 
@@ -426,6 +482,17 @@ def processed_front_frame(
     base = Image.fromarray(frame).convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
+
+    for index, candidate_t0 in enumerate(all_pred_t0):
+        if index == selected_index:
+            continue
+        candidate_current = transform_from_prediction_frame(
+            candidate_t0, int(result["t0_us"]), timestamp_us, context
+        )
+        candidate_px, candidate_valid = project_vehicle_points(candidate_current, context)
+        candidate_line = pixel_tuples(candidate_px, candidate_valid)
+        if len(candidate_line) >= 2:
+            draw.line(candidate_line, fill=(95, 205, 255, 125), width=3, joint="curve")
 
     corridor_valid = pred_valid & left_valid & right_valid
     corridor_indices = np.flatnonzero(corridor_valid)
@@ -468,7 +535,12 @@ def processed_front_frame(
         fill="white",
     )
     info_draw.rectangle((37, 76, 83, 88), fill=(0, 170, 255, 230))
-    info_draw.text((96, 69), "Predicted driving corridor", font=font(18), fill="white")
+    info_draw.text(
+        (96, 69),
+        f"Selected medoid corridor ({result.get('num_traj_samples', 1)} samples)",
+        font=font(18),
+        fill="white",
+    )
     info_draw.rectangle((37, 105, 83, 112), fill=(255, 70, 60, 240))
     info_draw.text((96, 94), "Ground-truth future", font=font(18), fill="white")
 
@@ -480,7 +552,8 @@ def processed_front_frame(
         y += 31
     info_draw.text(
         (985, 690),
-        f"minADE {result['min_ade_m']:.3f} m",
+        f"selectedADE {result.get('selected_ade_m', result['min_ade_m']):.3f} m | "
+        f"best-of-{result.get('num_traj_samples', 1)} {result['min_ade_m']:.3f} m",
         font=font(17),
         fill=(220, 220, 220),
     )
@@ -546,6 +619,11 @@ def render_videos(cache: dict) -> None:
         "method": "Alpamayo-supported sliding-window inference over a continuous 10-second segment",
         "model_input_per_window": "1.6 s ego history plus the latest 4 frames from each of 4 cameras",
         "prediction_per_window": "6.4 s future trajectory plus Chain-of-Causation text",
+        "trajectory_selection": (
+            "Multiple model samples are generated. The displayed sample is the medoid under "
+            "pairwise trajectory distance and does not use ground truth."
+        ),
+        "requested_num_traj_samples": NUM_TRAJ_SAMPLES,
         "prediction_refresh_s": 2.0,
         "visualization": "Camera-calibrated projection on the front-wide image",
         "corridor_note": (
@@ -555,7 +633,12 @@ def render_videos(cache: dict) -> None:
         "windows": [
             {
                 "t0_s": r["t0_us"] / 1e6,
+                "num_traj_samples": r.get("num_traj_samples", 1),
+                "selected_sample_index": r.get("selected_sample_index", 0),
+                "selected_ade_m": r.get("selected_ade_m", r["min_ade_m"]),
                 "min_ade_m": r["min_ade_m"],
+                "sample_ades_m": r.get("sample_ades_m", [r["min_ade_m"]]),
+                "trajectory_spread_m": r.get("trajectory_spread_m", 0.0),
                 "chain_of_causation": r["cot"],
             }
             for r in results

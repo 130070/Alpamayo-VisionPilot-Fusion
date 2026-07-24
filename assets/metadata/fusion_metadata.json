@@ -65,6 +65,14 @@
   ],
   "visionpilot_warmup_frames": 1,
   "alpamayo_windows": 5,
+  "alpamayo_num_samples_per_window": [
+    4,
+    4,
+    4,
+    4,
+    4
+  ],
+  "alpamayo_selection": "medoid by pairwise trajectory distance; ground truth is not used for selection",
   "outputs": {
     "video": "alpamayo_visionpilot_fusion.mp4",
     "poster": "alpamayo_visionpilot_fusion_poster.jpg",

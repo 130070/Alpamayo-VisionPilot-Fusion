@@ -115,7 +115,7 @@ def main() -> int:
     require_path(
         report,
         "Alpamayo cache",
-        alpamayo / "outputs/alpamayo_10s/alpamayo_10s_sliding_results.pt",
+        alpamayo / "outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt",
     )
 
     head = command(["git", "-C", str(visionpilot), "rev-parse", "HEAD"])

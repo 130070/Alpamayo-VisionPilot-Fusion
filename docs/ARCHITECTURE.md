@@ -46,9 +46,10 @@ vehicle coordinate convention.
 
 ## Temporal Alignment
 
-Alpamayo predictions refresh every two seconds at dataset timestamps `5.1`, `7.1`, `9.1`, `11.1`,
-and `13.1` seconds. For every rendered source frame, the newest prediction whose timestamp is not
-in the future becomes active.
+Alpamayo generates four candidate trajectories every two seconds at dataset timestamps `5.1`,
+`7.1`, `9.1`, `11.1`, and `13.1` seconds. The candidate with the lowest mean pairwise trajectory
+distance is selected as the medoid. This online selection does not read ground truth. For every
+rendered source frame, the newest prediction whose timestamp is not in the future becomes active.
 
 VisionPilot needs one frame to warm its two-frame buffer. Its 50-frame intermediate video therefore
 contains one unannotated warm-up frame followed by 49 inference frames; its CSV contains model
@@ -60,6 +61,15 @@ dataset_timestamp = segment_start + source_frame_index / 5 FPS
 ```
 
 The final output is therefore 50 frames at 5 FPS, or exactly 10 seconds.
+
+## VisionPilot CTE Calibration
+
+The exported camera geometry and VisionPilot path estimator can have a lateral zero-point offset.
+The pipeline therefore runs VisionPilot twice. The first pass measures raw CTE; the median of the
+first 10 valid path estimates becomes `fusion.cte_bias_m` in a generated temporary configuration.
+The second pass uses that configuration for both control and lane-departure state. A maximum
+absolute bias guard rejects implausible calibration results. The upstream configuration is never
+edited, and a different camera must be calibrated independently.
 
 ## Runtime Isolation
 
@@ -76,9 +86,10 @@ fusion scripts.
 The final camera canvas contains:
 
 - VisionPilot's original path, lane-departure state, detections, CIPO box/distance, and speed HUD.
-- Alpamayo's projected blue center trajectory and translucent corridor.
+- Alpamayo's projected blue medoid trajectory and translucent corridor, with the remaining
+  candidates drawn as thin light-blue lines.
 - The red ground-truth future trajectory, explicitly marked as evaluation-only.
-- Alpamayo Chain-of-Causation text and minADE.
+- Alpamayo Chain-of-Causation text, selected ADE, and best-of-N minADE.
 - VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
 
 The merged CSV keeps the frame ID and the active output from both systems so that the video can be

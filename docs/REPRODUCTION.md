@@ -114,10 +114,12 @@ python "$HOME/Alpamayo-VisionPilot-Fusion/scripts/alpamayo_backend.py" 2>&1 \
 ```
 
 The first run downloads approximately 22 GB of model data and runs five supported inference
-windows. It writes an incremental cache after every completed window:
+windows. Each window requests four trajectories. If CUDA runs out of memory, the script retries
+with two and then one trajectory; it never stops another user's GPU process. It writes an
+incremental cache after every completed window:
 
 ```text
-~/alpamayo1.5/outputs/alpamayo_10s/alpamayo_10s_sliding_results.pt
+~/alpamayo1.5/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt
 ```
 
 Interrupted runs resume from that cache. The script refuses to load the model below its configured
@@ -166,11 +168,14 @@ HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" scripts/run_fusion.sh \
   2>&1 | tee outputs/fusion_run.log
 ```
 
-The script performs three actual stages:
+The script performs five actual stages:
 
 1. Exports 50 clean front-camera frames, measured ego speed, dataset-derived homography, and timestamps.
-2. Runs the VisionPilot CUDA backend on those exact frames.
-3. Projects cached Alpamayo trajectories into the VisionPilot frames and merges both telemetry streams.
+2. Runs an uncalibrated VisionPilot CUDA pass on those exact frames.
+3. Estimates the CTE zero point from the median raw CTE of the first 10 valid path estimates.
+4. Runs VisionPilot again with the generated temporary calibration configuration.
+5. Projects the ground-truth-free Alpamayo medoid trajectory into the calibrated VisionPilot frames
+   and merges both telemetry streams.
 
 No side-by-side source videos are used.
 
@@ -201,7 +206,9 @@ Confirm that VisionPilot used CUDA:
 
 ```bash
 grep '\[OnnxEngine\] provider=cuda' \
-  outputs/work/visionpilot/shared_input.log
+  outputs/work/visionpilot/calibrated.log
+
+cat outputs/final/cte_calibration_report.json
 ```
 
 Run the environment checker again. It now validates the final MP4 too:
@@ -218,6 +225,7 @@ Run this in Windows PowerShell, replacing the placeholders:
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/alpamayo_visionpilot_fusion.mp4 .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_telemetry.csv .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_metadata.json .
+scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/cte_calibration_report.json .
 ```
 
 ## Troubleshooting
@@ -249,3 +257,9 @@ through 50. The renderer maps those rows to source indices 1 through 49 and rest
 Do not copy this clip's `H.yaml` to a different camera. The exporter regenerates calibration from
 the PhysicalAI-AV camera model. Arbitrary phone or dashboard videos need their own measured camera
 homography and do not have Alpamayo's required multi-camera/ego-history inputs.
+
+### `Left Lane Departure` remains on most frames
+
+Inspect `outputs/final/cte_calibration_report.json` and confirm that both VisionPilot passes ran.
+Do not copy this repository's measured bias to another camera. Delete only `outputs/work/visionpilot`
+and rerun `scripts/run_fusion.sh` so the pipeline estimates that camera/model pair again.

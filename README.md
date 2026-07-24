@@ -1,4 +1,4 @@
-# Alpamayo + VisionPilot Shared-Input Fusion
+# Alpamayo + VisionPilot Shared-Input Fusion v1.1
 
 This project runs NVIDIA Alpamayo 1.5 and Autoware Foundation VisionPilot on the same
 PhysicalAI-AV front-camera frames, aligns both backends to one vehicle coordinate system and one
@@ -15,8 +15,8 @@ PhysicalAI Autonomous Vehicles dataset. It is not a side-by-side edit of unrelat
 
 | System | Output used in the common frame |
 |---|---|
-| Alpamayo 1.5 | Predicted future ego trajectory, derived driving corridor, ground-truth trajectory for evaluation, Chain-of-Causation text, and minADE |
-| VisionPilot | AutoDrive path, AutoSteer lane geometry and lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
+| Alpamayo 1.5 | Four predicted future ego trajectories, online medoid selection, derived driving corridor, ground-truth trajectory for evaluation, Chain-of-Causation text, selected ADE, and best-of-4 minADE |
+| VisionPilot | AutoDrive path, AutoSteer lane geometry and calibrated lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
 | Fusion layer | Shared video extraction, real ego-speed sampling, camera-derived homography, frame-ID synchronization, coordinate projection, overlay composition, and merged CSV telemetry |
 
 This is **functional inference fusion**, not neural-weight fusion. The two pretrained backends stay
@@ -35,7 +35,17 @@ in the same geometric and temporal reference frame.
 | Final video | H.264, `1280x720`, `5 FPS`, `10.0 s`, `50` frames |
 | VisionPilot provider | ONNX Runtime CUDA (`provider=cuda`) |
 | Alpamayo attention | PyTorch SDPA |
+| Alpamayo samples | `4` per window; selected by medoid without ground truth |
+| VisionPilot CTE calibration | Two-pass median zero-point calibration (`-0.798801 m` for this clip) |
+| Left-lane warning rate | `69.4%` before calibration, `0.0%` after calibration |
 | Mean measured ego speed | `7.371 m/s` |
+
+## Versions
+
+- `v1.0.0` preserves the original one-sample fusion result and video.
+- `v1.1.0` adds four-sample Alpamayo inference with ground-truth-free medoid selection and an
+  automatic two-pass VisionPilot CTE calibration. The calibration fixes the persistent false
+  `Left Lane Departure` overlay on the verified clip.
 
 ## How The Pipeline Works
 
@@ -50,8 +60,10 @@ flowchart LR
     D --> H["Image-to-road homography"]
     G --> F
     H --> F
-    E --> I["Trajectory + CoC"]
-    F --> J["Path + objects + controls"]
+    E --> I["4 trajectories + medoid + CoC"]
+    F --> M["Raw CTE calibration pass"]
+    M --> N["Median CTE zero-point"]
+    N --> J["Calibrated path + objects + controls"]
     I --> K["Frame-ID and geometry alignment"]
     J --> K
     K --> L["One fusion MP4 + merged CSV"]
@@ -71,8 +83,11 @@ cd "$HOME"
 git clone https://github.com/130070/Alpamayo-VisionPilot-Fusion.git
 cd Alpamayo-VisionPilot-Fusion
 
-python3 scripts/check_environment.py
 chmod +x scripts/*.sh
+cd "$HOME/alpamayo1.5"
+python "$HOME/Alpamayo-VisionPilot-Fusion/scripts/alpamayo_backend.py"
+cd "$HOME/Alpamayo-VisionPilot-Fusion"
+python3 scripts/check_environment.py
 HF_ENDPOINT=https://hf-mirror.com scripts/run_fusion.sh
 ```
 
@@ -83,6 +98,7 @@ outputs/final/
 |-- alpamayo_visionpilot_fusion.mp4
 |-- alpamayo_visionpilot_fusion_poster.jpg
 |-- fusion_metadata.json
+|-- cte_calibration_report.json
 `-- fusion_telemetry.csv
 ```
 
@@ -99,6 +115,7 @@ build, the shared-input fusion run, verification, and Windows download commands.
 |   |   |-- alpamayo_visionpilot_fusion_poster.jpg
 |   |   `-- calibration_preview.jpg
 |   |-- metadata
+|   |   |-- cte_calibration_report.json
 |   |   |-- fusion_metadata.json
 |   |   `-- shared_input_metadata.json
 |   |-- telemetry
@@ -112,6 +129,7 @@ build, the shared-input fusion run, verification, and Windows download commands.
 |   `-- REPRODUCTION.md
 `-- scripts
     |-- alpamayo_backend.py
+    |-- calibrate_visionpilot_cte.py
     |-- check_environment.py
     |-- export_shared_input.py
     |-- render_fusion.py
@@ -128,11 +146,19 @@ buffer, so CSV inference rows begin at model `frame_id=2`. The fusion renderer m
 to the explicit warm-up frame, maps the 49 CSV rows to source indices 1 through 49, restores the
 PhysicalAI-AV 5 FPS timeline, and writes the final 50-frame video as 10 seconds at 5 FPS.
 
+VisionPilot first runs without a CTE offset. The pipeline takes the median raw CTE from the first
+10 valid path estimates, writes a temporary calibrated configuration under `outputs/work`, and
+runs VisionPilot again. This removes a camera/model zero-point bias without modifying the upstream
+VisionPilot checkout. Recalibration is mandatory for a different camera or mounting geometry.
+
 ## Limitations
 
 - The demonstration uses one dataset clip and one camera stream; it is not a benchmark.
 - The blue corridor is derived from Alpamayo's predicted center trajectory, not a lane-segmentation output.
-- Ground truth is drawn only for qualitative evaluation and is not passed into either model.
+- Ground truth is drawn only for qualitative evaluation and is not passed into either model or used
+  to select the displayed trajectory.
+- The medoid is a ground-truth-free stability heuristic. It can have a higher ADE than the best of
+  four candidates, which is reported separately instead of being selected retrospectively.
 - VisionPilot's homography assumes a locally planar road surface.
 - Model weights and gated dataset files are not included in this repository.
 - The fused controls are advisory research outputs and must not control a real vehicle.

@@ -4,6 +4,7 @@ set -euo pipefail
 VISIONPILOT_ROOT="${VISIONPILOT_ROOT:-$HOME/vision_pilot}"
 DATASET=""
 OUTPUT_PREFIX=""
+VISIONPILOT_CONFIG=""
 
 usage() {
     cat <<'EOF'
@@ -11,6 +12,7 @@ Run VisionPilot on the exact PhysicalAI-AV front-camera stream exported for fusi
 
 Usage:
   run_visionpilot_backend.sh --dataset DIR --output-prefix PATH [--visionpilot-root DIR]
+                             [--config FILE]
 EOF
 }
 
@@ -26,6 +28,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --output-prefix)
             OUTPUT_PREFIX="$2"
+            shift 2
+            ;;
+        --config)
+            VISIONPILOT_CONFIG="$2"
             shift 2
             ;;
         -h|--help)
@@ -55,6 +61,12 @@ config_dir="$VISIONPILOT_ROOT/VisionPilot/config"
 for config in vision_pilot.conf vision_pilot_test.conf; do
     [ -s "$config_dir/$config" ] || { echo "error: VisionPilot config is missing: $config_dir/$config" >&2; exit 1; }
 done
+if [ -n "$VISIONPILOT_CONFIG" ]; then
+    VISIONPILOT_CONFIG="$(realpath -m "$VISIONPILOT_CONFIG")"
+else
+    VISIONPILOT_CONFIG="$config_dir/vision_pilot.conf"
+fi
+[ -s "$VISIONPILOT_CONFIG" ] || { echo "error: VisionPilot config is missing: $VISIONPILOT_CONFIG" >&2; exit 1; }
 
 if docker info >/dev/null 2>&1; then
     DOCKER=(docker)
@@ -77,7 +89,7 @@ output_dir="$(dirname "$OUTPUT_PREFIX")"
     -e VISIONPILOT_OUTPUT_CSV="/output/$(basename "$output_csv")" \
     -v "$DATASET:/data:ro" \
     -v "$output_dir:/output:rw" \
-    -v "$config_dir/vision_pilot.conf:/usr/share/visionpilot/config/vision_pilot.conf:ro" \
+    -v "$VISIONPILOT_CONFIG:/usr/share/visionpilot/config/vision_pilot.conf:ro" \
     -v "$config_dir/vision_pilot_test.conf:/usr/share/visionpilot/config/vision_pilot_test.conf:ro" \
     -v "$DATASET/H.yaml:/usr/share/visionpilot/config/H.yaml:ro" \
     visionpilot:gpu 2>&1 | tee "$output_log"

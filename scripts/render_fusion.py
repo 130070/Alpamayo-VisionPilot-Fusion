@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import importlib.util
 import json
@@ -94,8 +95,23 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, text_font, width: int, lines
     return output
 
 
+def selected_coc(result: dict) -> str:
+    value = result["cot"]
+    if isinstance(value, str) and value.startswith("["):
+        try:
+            value = ast.literal_eval(value)
+        except (SyntaxError, ValueError):
+            return value
+    if isinstance(value, (list, tuple)) and value:
+        index = min(int(result.get("selected_sample_index", 0)), len(value) - 1)
+        value = value[index]
+    return str(value)
+
+
 def project_result(demo, result: dict, timestamp_us: int, context: dict):
-    pred_t0 = result["pred_xyz"][0, 0, 0].numpy()
+    all_pred_t0 = result["pred_xyz"][0, 0].numpy()
+    selected_index = int(result.get("selected_sample_index", 0))
+    pred_t0 = all_pred_t0[selected_index]
     gt_t0 = result["gt_xyz"][0, 0].numpy()
     left_t0, right_t0 = demo.trajectory_corridor(pred_t0)
 
@@ -108,7 +124,18 @@ def project_result(demo, result: dict, timestamp_us: int, context: dict):
             context,
         )
         projected.append(demo.project_vehicle_points(current, context))
-    return projected
+    candidates = []
+    for index, points in enumerate(all_pred_t0):
+        if index == selected_index:
+            continue
+        current = demo.transform_from_prediction_frame(
+            points,
+            int(result["t0_us"]),
+            timestamp_us,
+            context,
+        )
+        candidates.append(demo.project_vehicle_points(current, context))
+    return projected, candidates
 
 
 def scale_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -117,9 +144,10 @@ def scale_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
 
 def draw_alpamayo_overlay(
     frame: np.ndarray,
-    projected,
+    projected_bundle,
 ) -> np.ndarray:
     height, width = frame.shape[:2]
+    projected, candidates = projected_bundle
     (pred_px, pred_valid), (gt_px, gt_valid), (left_px, left_valid), (right_px, right_valid) = projected
     pred_px = scale_points(pred_px, width, height)
     gt_px = scale_points(gt_px, width, height)
@@ -129,6 +157,15 @@ def draw_alpamayo_overlay(
     base = Image.fromarray(frame).convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
+    for candidate_px, candidate_valid in candidates:
+        candidate_px = scale_points(candidate_px, width, height)
+        candidate_line = candidate_px[candidate_valid].round().astype(int)
+        if len(candidate_line) >= 2:
+            draw.line(
+                [tuple(point) for point in candidate_line],
+                fill=(95, 205, 255, 130),
+                width=3,
+            )
     corridor_valid = pred_valid & left_valid & right_valid
     indices = np.flatnonzero(corridor_valid)
     if len(indices) >= 3:
@@ -189,7 +226,7 @@ def build_canvas(
     label = font(15)
     draw.rectangle((0, VIDEO_HEIGHT, CANVAS_WIDTH, CANVAS_HEIGHT), fill=(10, 13, 17))
     draw.text((22, VIDEO_HEIGHT + 10), "ALPAMAYO CHAIN-OF-CAUSATION", font=label, fill=(95, 202, 255))
-    coc = str(result["cot"])
+    coc = selected_coc(result)
     for index, line in enumerate(wrap_text(draw, coc, body, 760, 2)):
         draw.text((22, VIDEO_HEIGHT + 34 + index * 23), line, font=body, fill=(245, 247, 250))
 
@@ -197,7 +234,7 @@ def build_canvas(
         metrics = [
             "VISIONPILOT  two-frame buffer warm-up",
             "detections and controls begin on source frame 1",
-            f"ALPAMAYO  minADE {float(result['min_ade_m']):.3f} m | video t={relative_seconds:.1f}s",
+            f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | video t={relative_seconds:.1f}s",
         ]
     else:
         cipo = telemetry_value(telemetry, "cipo_distance_m", -1.0)
@@ -209,7 +246,8 @@ def build_canvas(
         metrics = [
             f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text}",
             f"steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2 | {latency:.1f} ms",
-            f"ALPAMAYO  minADE {float(result['min_ade_m']):.3f} m | video t={relative_seconds:.1f}s",
+            f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
+            f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m",
         ]
     for index, line in enumerate(metrics):
         draw.text((825, VIDEO_HEIGHT + 9 + index * 26), line, font=small, fill=(225, 230, 236))
@@ -263,7 +301,11 @@ def main() -> int:
                 "relative_seconds": f"{relative_seconds:.3f}",
                 "alpamayo_t0_seconds": f"{int(active['t0_us']) / 1_000_000:.3f}",
                 "alpamayo_minade_m": f"{float(active['min_ade_m']):.6f}",
-                "alpamayo_coc": str(active["cot"]),
+                "alpamayo_selected_ade_m": f"{float(active.get('selected_ade_m', active['min_ade_m'])):.6f}",
+                "alpamayo_num_samples": int(active.get("num_traj_samples", 1)),
+                "alpamayo_selected_sample_index": int(active.get("selected_sample_index", 0)),
+                "alpamayo_trajectory_spread_m": f"{float(active.get('trajectory_spread_m', 0.0)):.6f}",
+                "alpamayo_coc": selected_coc(active),
                 "visionpilot_speed_mps": telemetry.get("ego_speed_ms", "") if telemetry else "",
                 "visionpilot_cipo_distance_m": telemetry.get("cipo_distance_m", "") if telemetry else "",
                 "visionpilot_steering_rad": telemetry.get("steering_rad", "") if telemetry else "",
@@ -297,6 +339,8 @@ def main() -> int:
         "source_frame_ids": [int(row["source_frame_id"]) for row in merged_rows],
         "visionpilot_warmup_frames": 1,
         "alpamayo_windows": len(results),
+        "alpamayo_num_samples_per_window": [int(result.get("num_traj_samples", 1)) for result in results],
+        "alpamayo_selection": "medoid by pairwise trajectory distance; ground truth is not used for selection",
         "outputs": {
             "video": output_video.name,
             "poster": poster_path.name,
