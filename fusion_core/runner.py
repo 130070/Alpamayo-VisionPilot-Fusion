@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Unified code-level runner for the Alpamayo + VisionPilot fusion pipeline.
+"""Unified runner for the Alpamayo + VisionPilot native planning-fusion pipeline.
 
 The heavy model runtimes remain isolated because Alpamayo is a Python/PyTorch project while
-VisionPilot is a C++/ONNX Runtime CUDA project. This module is the fusion layer that binds both
-projects into one typed Python execution graph instead of leaving the integration as a shell-only
-sequence.
+VisionPilot is a C++/ONNX Runtime CUDA project. This module exports the cross-runtime guidance
+contract and drives the patched VisionPilot planner from one typed execution graph.
 """
 
 from __future__ import annotations
@@ -31,6 +30,7 @@ class FusionRunConfig:
     far_distance: float = 30.0
     lane_width: float = 3.6
     lane_departure_threshold: float = 1.8
+    alpamayo_max_weight: float = 0.35
     hf_endpoint: str = "https://hf-mirror.com"
 
     @property
@@ -65,9 +65,17 @@ class FusionRunConfig:
     def calibration_report(self) -> Path:
         return self.visionpilot_dir / "cte_calibration_report.json"
 
+    @property
+    def alpamayo_guidance(self) -> Path:
+        return self.shared_dir / "alpamayo_guidance.csv"
+
+    @property
+    def native_fusion_report(self) -> Path:
+        return self.visionpilot_dir / "native_fusion_verification.json"
+
 
 class FusionRunner:
-    """Run Alpamayo and VisionPilot as two code-level backends under one fusion controller."""
+    """Run both backends and join their estimates in VisionPilot's native C++ planner."""
 
     def __init__(self, config: FusionRunConfig) -> None:
         self.config = config
@@ -79,13 +87,19 @@ class FusionRunner:
         self.config.output_dir.mkdir(parents=True, exist_ok=True)
 
         self._export_shared_input()
+        self._export_alpamayo_guidance()
         self._run_visionpilot_uncalibrated()
         self._calibrate_cte()
         self._run_visionpilot_calibrated()
+        self._verify_native_fusion()
         self._render_fusion()
 
         final_report = self.config.output_dir / "cte_calibration_report.json"
         shutil.copy2(self.config.calibration_report, final_report)
+        shutil.copy2(
+            self.config.native_fusion_report,
+            self.config.output_dir / self.config.native_fusion_report.name,
+        )
         self._probe_final_video()
         return self.config.output_dir / "alpamayo_visionpilot_fusion.mp4"
 
@@ -103,6 +117,8 @@ class FusionRunner:
         base_config = self.config.visionpilot_root / "VisionPilot/config/vision_pilot.conf"
         if not base_config.is_file():
             raise RuntimeError(f"VisionPilot config is missing: {base_config}")
+        if not 0.0 <= self.config.alpamayo_max_weight <= 1.0:
+            raise RuntimeError("Alpamayo native-fusion max weight must be between 0 and 1")
 
     def _base_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -123,7 +139,7 @@ class FusionRunner:
 
     def _export_shared_input(self) -> None:
         self._run(
-            "1/5 export shared input",
+            "1/7 export shared input",
             [
                 self.config.alpamayo_python,
                 self.config.scripts_dir / "export_shared_input.py",
@@ -144,9 +160,24 @@ class FusionRunner:
             ],
         )
 
+    def _export_alpamayo_guidance(self) -> None:
+        self._run(
+            "2/7 export Alpamayo native guidance",
+            [
+                self.config.alpamayo_python,
+                self.config.scripts_dir / "export_alpamayo_guidance.py",
+                "--cache",
+                self.config.alpamayo_cache,
+                "--shared-metadata",
+                self.config.shared_dir / "shared_input_metadata.json",
+                "--output",
+                self.config.alpamayo_guidance,
+            ],
+        )
+
     def _run_visionpilot_uncalibrated(self) -> None:
         self._run(
-            "2/5 run VisionPilot calibration pass",
+            "3/7 run VisionPilot calibration pass",
             [
                 self.config.scripts_dir / "run_visionpilot_backend.sh",
                 "--dataset",
@@ -158,7 +189,7 @@ class FusionRunner:
 
     def _calibrate_cte(self) -> None:
         self._run(
-            "3/5 calibrate VisionPilot CTE",
+            "4/7 calibrate VisionPilot CTE",
             [
                 self.config.alpamayo_python,
                 self.config.scripts_dir / "calibrate_visionpilot_cte.py",
@@ -177,7 +208,7 @@ class FusionRunner:
 
     def _run_visionpilot_calibrated(self) -> None:
         self._run(
-            "4/5 run VisionPilot calibrated pass",
+            "5/7 run native planning fusion",
             [
                 self.config.scripts_dir / "run_visionpilot_backend.sh",
                 "--dataset",
@@ -186,12 +217,29 @@ class FusionRunner:
                 self.config.calibrated_prefix,
                 "--config",
                 self.config.calibrated_config,
+                "--alpamayo-guidance",
+                self.config.alpamayo_guidance,
+                "--alpamayo-max-weight",
+                str(self.config.alpamayo_max_weight),
+            ],
+        )
+
+    def _verify_native_fusion(self) -> None:
+        self._run(
+            "6/7 verify native fusion equations",
+            [
+                self.config.alpamayo_python,
+                self.config.scripts_dir / "verify_native_fusion.py",
+                "--csv",
+                Path(f"{self.config.calibrated_prefix}.csv"),
+                "--report",
+                self.config.native_fusion_report,
             ],
         )
 
     def _render_fusion(self) -> None:
         self._run(
-            "5/5 render fused output",
+            "7/7 render fused output",
             [
                 self.config.alpamayo_python,
                 self.config.scripts_dir / "render_fusion.py",

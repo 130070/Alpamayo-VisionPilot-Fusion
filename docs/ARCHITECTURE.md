@@ -2,30 +2,50 @@
 
 ## Goal
 
-The project combines the observable functions of two autonomous-driving inference systems on one
-camera stream. It deliberately avoids claiming that two neural networks were retrained, that their
-weights were merged, or that the result is a new end-to-end driving policy.
+The project combines two autonomous-driving inference systems on one camera stream and joins their
+outputs before control planning. It deliberately avoids claiming that the neural weights were
+merged or jointly retrained.
 
-Since `v2.0.0`, the project uses a code-level fusion controller in `fusion_core`. The controller
-owns the shared-input contract, invokes the Alpamayo and VisionPilot backend adapters, calibrates
-VisionPilot CTE, and renders the aligned result. The integration is therefore no longer just a
-shell-script sequence or a video post-processing trick.
+Since `v3.0.0`, the project patches the pinned VisionPilot C++ application with an
+`AlpamayoGuidanceFusion` module. `fusion_core` still owns the shared-input contract and backend
+execution, but Alpamayo CTE, yaw, curvature, and confidence now enter VisionPilot before
+`Planner::compute_plan`. Steering and acceleration are calculated once from the fused lateral
+state. Rendering happens afterward.
 
-The boundary is still intentional: Alpamayo remains in its Python/PyTorch runtime and VisionPilot
-remains in its C++/ONNX Runtime CUDA runtime. Rewriting VisionPilot's C++ model stack as Python, or
-retraining either network, would be a different research project. Here, the code-level fusion is
-the orchestration, data contract, calibration, temporal alignment, and common rendering layer.
+The runtime boundary remains intentional: Alpamayo stays in Python/PyTorch and VisionPilot stays in
+C++/ONNX Runtime CUDA. The cross-runtime contract is a strict frame-indexed CSV generated from the
+selected Alpamayo trajectory. It does not use ground-truth future trajectory or dataset egomotion.
+This is planning-level inference fusion, not a new jointly trained end-to-end model.
 
 ```text
 scripts/run_code_fusion.py
 `-- fusion_core.FusionRunner
     |-- Shared input export from PhysicalAI-AV
-    |-- Alpamayo cache validation and trajectory projection
+    |-- Ground-truth-free Alpamayo per-frame guidance export
     |-- VisionPilot uncalibrated CUDA backend pass
     |-- VisionPilot CTE calibration
-    |-- VisionPilot calibrated CUDA backend pass
+    |-- VisionPilot native C++ planning-fusion pass
+    |-- Per-frame native-fusion equation verification
     `-- Fusion renderer and merged telemetry writer
 ```
+
+## Native Planning Boundary
+
+For each source frame, the guidance exporter advances along Alpamayo's own 10 Hz predicted path,
+translates and rotates the remaining points into the predicted current ego frame, fits
+`y = a*x^2 + b*x + c`, and derives CTE, yaw, and curvature. Confidence is based on valid path
+support, remaining horizon, candidate-trajectory agreement, and prediction age.
+
+VisionPilot derives the same three physical quantities from AutoSteer and AutoDrive. The C++ module
+computes a confidence ratio and caps Alpamayo at `0.35` while VisionPilot has a valid path. If the
+VisionPilot path is invalid, valid Alpamayo guidance may carry the planning input. All values are
+bounded before entering the planner. The native CSV exports both source estimates, the effective
+weight, and the final fused result.
+
+Before rendering, the runner independently recomputes all three weighted equations from the CSV.
+It refuses to produce a final result unless every valid guidance row has positive weight, at least
+one planner input changed, all controls are finite, and CTE, yaw, and curvature match the native
+fusion equation within the documented tolerance.
 
 ## Shared Input Contract
 
@@ -126,6 +146,7 @@ The final camera canvas contains:
 - Alpamayo Chain-of-Causation text, selected ADE, and best-of-N minADE.
 - VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
 
-The merged CSV keeps the frame ID, active Alpamayo output, VisionPilot controls, calibrated CTE,
-raw CTE, path validity, and the CTE-derived lane-departure field so that the video can be audited
-without reading text pixels from the MP4.
+The merged CSV keeps the frame ID, active Alpamayo output, pre-fusion VisionPilot estimate,
+Alpamayo native guidance, confidence, effective weight, final fused CTE, controls, path validity,
+and CTE-derived lane-departure field. The planning calculation can therefore be audited without
+reading text pixels from the MP4.

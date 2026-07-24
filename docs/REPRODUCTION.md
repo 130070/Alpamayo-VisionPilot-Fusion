@@ -1,7 +1,8 @@
 # Complete Reproduction Guide
 
-This guide starts with a clean Ubuntu A100 server and ends with one MP4 in which Alpamayo and
-VisionPilot have both processed the same PhysicalAI-AV front-camera frames.
+This guide starts with a clean Ubuntu A100 server and ends with one MP4 whose steering and
+acceleration were computed from Alpamayo and VisionPilot together at VisionPilot's native C++
+planning boundary.
 
 ## 1. Required Hardware And Accounts
 
@@ -52,8 +53,8 @@ The directories must remain separate:
 
 ```text
 ~/alpamayo1.5/                    official Python model runtime
-~/vision_pilot/                   pinned C++/ONNX runtime
-~/Alpamayo-VisionPilot-Fusion/    orchestration, alignment, rendering, and docs
+~/vision_pilot/                   pinned C++/ONNX runtime, patched during the v3 build
+~/Alpamayo-VisionPilot-Fusion/    native patch, guidance bridge, runner, rendering, and docs
 ```
 
 ## 4. Build The Official Alpamayo Environment
@@ -153,8 +154,11 @@ chmod +x scripts/*.sh
 scripts/setup_visionpilot_a100.sh
 ```
 
-The setup script validates the source commit, all six ONNX models, the runtime archive SHA-256,
-the host driver, the Docker image, and GPU access from inside the container. Expected image tag:
+The setup script validates the source commit, applies
+`native/visionpilot/visionpilot-native-fusion.patch`, validates all six ONNX models and the runtime
+archive SHA-256, then builds and tests GPU access. It does not commit changes to the standalone
+VisionPilot repository; rerunning the setup script reverses the known patch, verifies the pinned
+tree, and reapplies it. Expected image tag:
 
 ```text
 visionpilot:gpu
@@ -201,6 +205,7 @@ The default settings reproduce the verified baseline clip:
 FUSION_CLIP_ID=030c760c-ae38-49aa-9ad8-f5650a545d26
 FUSION_START_SECONDS=5.1
 FUSION_LANE_DEPARTURE_THRESHOLD=1.8
+FUSION_ALPAMAYO_MAX_WEIGHT=0.35
 ALPAMAYO_CACHE=$HOME/alpamayo1.5/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt
 ```
 
@@ -212,6 +217,7 @@ FUSION_START_SECONDS=<START_SECONDS> \
 FUSION_NEAR_DISTANCE=<NEAR_ROAD_POINT_METERS> \
 FUSION_FAR_DISTANCE=<FAR_ROAD_POINT_METERS> \
 FUSION_LANE_DEPARTURE_THRESHOLD=1.8 \
+FUSION_ALPAMAYO_MAX_WEIGHT=0.35 \
 ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/<matching-cache>.pt" \
 HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
 scripts/run_fusion.sh 2>&1 | tee outputs/fusion_run.log
@@ -221,23 +227,29 @@ If `export_shared_input.py` reports that calibration points are outside the resi
 `FUSION_NEAR_DISTANCE` or reduce `FUSION_LANE_WIDTH` for that clip. This can happen on tight
 turning segments where the default `6 m` near road points are below or outside the front camera.
 
-The script performs six actual stages:
+The script performs seven actual stages:
 
 1. Exports 50 clean front-camera frames, measured ego speed, dataset-derived homography, and timestamps.
-2. Runs an uncalibrated VisionPilot CUDA pass on those exact frames.
-3. Estimates the CTE zero point from the median raw CTE of the first 10 valid path estimates.
-4. Applies the CTE bias only when it strictly reduces the lane-warning fraction, then runs
-   VisionPilot again with the generated temporary calibration configuration.
-5. Projects the ground-truth-free Alpamayo medoid trajectory into the calibrated VisionPilot frames
-   and merges both telemetry streams, including `cte_m`, `raw_cte_m`, path-validity fields, and a
-   readable CTE-derived lane-departure field.
-6. Restores VisionPilot's fixed warning-HUD area from the clean shared-input frame whenever the
+2. Advances along Alpamayo's selected 10 Hz predicted path and exports 50 guidance rows containing
+   CTE, yaw, curvature, confidence, prediction age, and trajectory spread. This step uses neither
+   ground-truth future trajectory nor dataset egomotion.
+3. Runs an uncalibrated VisionPilot CUDA pass on the exact frames, without Alpamayo guidance, so
+   calibration measures VisionPilot itself.
+4. Estimates the CTE zero point from the median raw CTE of the first 10 valid path estimates and
+   applies it only when it strictly reduces the lane-warning fraction.
+5. Runs the patched VisionPilot executable with calibrated CTE and Alpamayo guidance. Native C++
+   fuses both CTE/yaw/curvature estimates before `Planner::compute_plan`; the planner produces one
+   steering and acceleration result.
+6. Independently verifies every native C++ blend equation and refuses to render if guidance has
+   zero weight, does not change a planner input, or differs from the exported fused state.
+7. Projects the selected trajectory for presentation, merges auditable telemetry, and restores
+   VisionPilot's fixed warning-HUD area from the clean shared-input frame whenever the
    derived CTE lane-departure state is `none`, so stale internal yellow warning graphics do not
    contradict the exported telemetry.
 
 No side-by-side source videos are used.
 
-For the v2.0 multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
+For the multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
 been generated:
 
 ```bash
@@ -320,8 +332,22 @@ grep '\[OnnxEngine\] provider=cuda' \
 cat outputs/final/cte_calibration_report.json
 ```
 
-For v2.0, the default demo report should show `warning_threshold_m` as `1.8` and
+For v3.0, the default demo report should show `warning_threshold_m` as `1.8` and
 `selected_warning_fraction` as `0.0`.
+
+Confirm that native planning fusion was loaded and exported:
+
+```bash
+grep '\[NativeFusion\] Loaded' outputs/work/visionpilot/calibrated.log
+head -1 outputs/work/visionpilot/calibrated.csv | grep 'alpamayo_weight'
+head -3 outputs/final/fusion_telemetry.csv
+cat outputs/final/native_fusion_verification.json
+```
+
+`fused_planner_cte_m` is the final fused planner CTE. The legacy-compatible
+`visionpilot_cte_m` column contains the same value.
+`visionpilot_pre_fusion_cte_m`, `native_fusion_alpamayo_cte_m`,
+`native_fusion_alpamayo_confidence`, and `native_fusion_alpamayo_weight` expose how it was formed.
 
 Run the environment checker again. It now validates the final MP4 too:
 

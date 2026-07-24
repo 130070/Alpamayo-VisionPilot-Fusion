@@ -103,6 +103,8 @@ def main() -> int:
     required_project_files = (
         "scripts/alpamayo_backend.py",
         "scripts/export_shared_input.py",
+        "scripts/export_alpamayo_guidance.py",
+        "scripts/verify_native_fusion.py",
         "scripts/run_code_fusion.py",
         "scripts/run_visionpilot_backend.sh",
         "scripts/render_fusion.py",
@@ -110,6 +112,7 @@ def main() -> int:
         "fusion_core/__init__.py",
         "fusion_core/runner.py",
         "docker/visionpilot-cuda12.Dockerfile",
+        "native/visionpilot/visionpilot-native-fusion.patch",
     )
     for relative in required_project_files:
         require_path(report, "Project file", project / relative)
@@ -135,14 +138,37 @@ def main() -> int:
     else:
         report.passed("VisionPilot weights", "all six FP32/INT8 ONNX files")
 
+    native_source = visionpilot / "VisionPilot/app/alpamayo_guidance_fusion.cpp"
+    if native_source.is_file():
+        report.passed("Native fusion source", str(native_source))
+    else:
+        report.failed(
+            "Native fusion source",
+            "run scripts/setup_visionpilot_a100.sh to apply the v3 patch",
+        )
+
     docker = docker_command()
     if docker is None:
         report.failed("Docker access", "docker and passwordless sudo docker both failed")
     else:
         report.passed("Docker access", " ".join(docker))
-        image = command(docker + ["image", "inspect", "visionpilot:gpu"], timeout=30)
+        image = command(
+            docker
+            + [
+                "image",
+                "inspect",
+                "visionpilot:gpu",
+                "--format",
+                "{{index .Config.Labels \"org.opencontainers.image.version\"}}",
+            ],
+            timeout=30,
+        )
         if image and image.returncode == 0:
-            report.passed("VisionPilot image", "visionpilot:gpu")
+            version = image.stdout.strip()
+            if version.startswith("v3-native-fusion-"):
+                report.passed("VisionPilot image", f"visionpilot:gpu ({version})")
+            else:
+                report.failed("VisionPilot image", f"native v3 image required, got {version}")
         else:
             report.failed("VisionPilot image", "visionpilot:gpu is missing")
         container_gpu = command(

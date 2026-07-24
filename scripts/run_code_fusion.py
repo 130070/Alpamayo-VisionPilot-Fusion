@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run code-level Alpamayo + VisionPilot fusion from one Python entry point."""
+"""Run native planning-level Alpamayo + VisionPilot fusion from one entry point."""
 
 from __future__ import annotations
 
@@ -28,9 +28,8 @@ def parse_args() -> argparse.Namespace:
     alpamayo_root = env_path("ALPAMAYO_ROOT", home / "alpamayo1.5")
     parser = argparse.ArgumentParser(
         description=(
-            "Run a unified code-level fusion workflow: shared input export, VisionPilot "
-            "uncalibrated pass, CTE calibration, VisionPilot calibrated pass, and Alpamayo "
-            "trajectory rendering."
+            "Run native planning fusion: shared input and Alpamayo guidance export, VisionPilot "
+            "calibration, native C++ planning fusion, and auditable trajectory rendering."
         )
     )
     parser.add_argument("--project-root", type=Path, default=PROJECT_ROOT)
@@ -59,6 +58,12 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=env_float("FUSION_LANE_DEPARTURE_THRESHOLD", 1.8),
     )
+    parser.add_argument(
+        "--alpamayo-max-weight",
+        type=float,
+        default=env_float("FUSION_ALPAMAYO_MAX_WEIGHT", 0.35),
+        help="Maximum Alpamayo contribution when VisionPilot has a valid lane path (0..1).",
+    )
     parser.add_argument("--hf-endpoint", default=os.environ.get("HF_ENDPOINT", "https://hf-mirror.com"))
     return parser.parse_args()
 
@@ -78,6 +83,7 @@ def main() -> int:
         far_distance=args.far_distance,
         lane_width=args.lane_width,
         lane_departure_threshold=args.lane_departure_threshold,
+        alpamayo_max_weight=args.alpamayo_max_weight,
         hf_endpoint=args.hf_endpoint,
     )
     FusionRunner(config).run()

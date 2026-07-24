@@ -211,8 +211,8 @@ def draw_header(frame: np.ndarray) -> np.ndarray:
     base = Image.fromarray(frame).convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    draw.rounded_rectangle((14, 14, 532, 120), radius=7, fill=(0, 0, 0, 180))
-    draw.text((30, 26), "ALPAMAYO + VISIONPILOT FUSION", font=font(21), fill=(255, 255, 255, 255))
+    draw.rounded_rectangle((14, 14, 590, 120), radius=7, fill=(0, 0, 0, 180))
+    draw.text((30, 26), "ALPAMAYO + VISIONPILOT NATIVE FUSION", font=font(21), fill=(255, 255, 255, 255))
     draw.line((30, 70, 72, 70), fill=(*ALPAMAYO_BLUE, 255), width=6)
     draw.text((84, 59), "Alpamayo future trajectory", font=font(16), fill=(255, 255, 255, 255))
     draw.line((30, 98, 72, 98), fill=(*GROUND_TRUTH_RED, 255), width=4)
@@ -257,9 +257,13 @@ def suppress_stale_lane_warning_hud(
         return frame
     restored = frame.copy()
     height, width = restored.shape[:2]
-    hud_width = min(width, 132)
-    hud_height = min(height, 330)
-    restored[:hud_height, :hud_width] = clean_frame[:hud_height, :hud_width]
+    if clean_frame.shape[:2] != (height, width):
+        clean_frame = np.asarray(
+            Image.fromarray(clean_frame).resize((width, height), Image.Resampling.LANCZOS)
+        )
+    # VisionPilot paints lane-departure status as a full-height strip on the left.
+    hud_width = min(width, 148)
+    restored[:, :hud_width] = clean_frame[:, :hud_width]
     return restored
 
 
@@ -278,7 +282,7 @@ def build_canvas(
     canvas.paste(Image.fromarray(visual), (0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    small = font(15)
+    small = font(14)
     body = font(18)
     label = font(15)
     draw.rectangle((0, VIDEO_HEIGHT, CANVAS_WIDTH, CANVAS_HEIGHT), fill=(10, 13, 17))
@@ -301,11 +305,12 @@ def build_canvas(
         acceleration = telemetry_value(telemetry, "acceleration_ms2")
         latency = telemetry_value(telemetry, "parallel_wall_ms")
         cte = telemetry_value(telemetry, "cte_m")
+        native_weight = telemetry_value(telemetry, "alpamayo_weight")
         departure = lane_departure_state(telemetry, lane_warning_threshold_m)
         departure_text = departure.upper() if departure and departure != "none" else "none"
         metrics = [
-            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text} | CTE {cte:+.2f} m",
-            f"lane departure {departure_text} | steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2",
+            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text} | FUSED CTE {cte:+.2f} m",
+            f"native fusion A:{native_weight:.2f} VP:{1.0 - native_weight:.2f} | steer {steering:+.3f} | accel {acceleration:+.2f}",
             f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
             f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m | {latency:.1f} ms",
         ]
@@ -390,7 +395,13 @@ def main() -> int:
                 "alpamayo_trajectory_spread_m": f"{float(active.get('trajectory_spread_m', 0.0)):.6f}",
                 "alpamayo_coc": selected_coc(active),
                 "visionpilot_speed_mps": telemetry.get("ego_speed_ms", "") if telemetry else "",
+                "fused_planner_cte_m": telemetry.get("cte_m", "") if telemetry else "",
+                "fused_planner_yaw_rad": telemetry.get("yaw_rad", "") if telemetry else "",
+                "fused_planner_curvature": telemetry.get("curvature", "") if telemetry else "",
                 "visionpilot_cte_m": telemetry.get("cte_m", "") if telemetry else "",
+                "visionpilot_pre_fusion_cte_m": telemetry.get("vp_cte_m", "") if telemetry else "",
+                "visionpilot_pre_fusion_yaw_rad": telemetry.get("vp_yaw_rad", "") if telemetry else "",
+                "visionpilot_pre_fusion_curvature": telemetry.get("vp_curvature", "") if telemetry else "",
                 "visionpilot_raw_cte_m": telemetry.get("raw_cte_m", "") if telemetry else "",
                 "visionpilot_lane_departure_from_cte": departure,
                 "visionpilot_path_valid": telemetry.get("path_valid", "") if telemetry else "",
@@ -400,6 +411,12 @@ def main() -> int:
                 "visionpilot_steering_rad": telemetry.get("steering_rad", "") if telemetry else "",
                 "visionpilot_acceleration_mps2": telemetry.get("acceleration_ms2", "") if telemetry else "",
                 "visionpilot_latency_ms": telemetry.get("parallel_wall_ms", "") if telemetry else "",
+                "native_fusion_alpamayo_valid": telemetry.get("alpamayo_valid", "") if telemetry else "",
+                "native_fusion_alpamayo_weight": telemetry.get("alpamayo_weight", "") if telemetry else "",
+                "native_fusion_alpamayo_cte_m": telemetry.get("alpamayo_cte_m", "") if telemetry else "",
+                "native_fusion_alpamayo_yaw_rad": telemetry.get("alpamayo_yaw_rad", "") if telemetry else "",
+                "native_fusion_alpamayo_curvature": telemetry.get("alpamayo_curvature", "") if telemetry else "",
+                "native_fusion_alpamayo_confidence": telemetry.get("alpamayo_confidence", "") if telemetry else "",
             }
         )
 
@@ -416,9 +433,11 @@ def main() -> int:
         writer.writerows(merged_rows)
 
     metadata = {
-        "title": "Alpamayo 1.5 + VisionPilot functional fusion",
-        "fusion_type": "shared-input, time-aligned inference and visualization fusion",
+        "title": "Alpamayo 1.5 + VisionPilot native planning fusion",
+        "fusion_type": "frame-aligned native C++ planning-level inference fusion",
         "not_model_weight_fusion": True,
+        "native_planning_fusion": True,
+        "planner_inputs": "confidence-weighted CTE, yaw, and curvature from both backends",
         "clip_id": shared["clip_id"],
         "shared_camera": shared["camera"],
         "resolution": [CANVAS_WIDTH, CANVAS_HEIGHT],
@@ -431,7 +450,7 @@ def main() -> int:
         "visionpilot_lane_departure_from_cte": {
             "warning_threshold_m": lane_warning_threshold_m,
             "field": "visionpilot_lane_departure_from_cte",
-            "source": "derived from calibrated VisionPilot cte_m in the CSV",
+            "source": "derived from the native-fused planner cte_m in the CSV",
         },
         "visionpilot_cte_calibration": calibration,
         "alpamayo_windows": len(results),

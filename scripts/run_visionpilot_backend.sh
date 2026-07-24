@@ -5,6 +5,8 @@ VISIONPILOT_ROOT="${VISIONPILOT_ROOT:-$HOME/vision_pilot}"
 DATASET=""
 OUTPUT_PREFIX=""
 VISIONPILOT_CONFIG=""
+ALPAMAYO_GUIDANCE=""
+ALPAMAYO_MAX_WEIGHT="0.35"
 
 usage() {
     cat <<'EOF'
@@ -12,7 +14,8 @@ Run VisionPilot on the exact PhysicalAI-AV front-camera stream exported for fusi
 
 Usage:
   run_visionpilot_backend.sh --dataset DIR --output-prefix PATH [--visionpilot-root DIR]
-                             [--config FILE]
+                             [--config FILE] [--alpamayo-guidance FILE]
+                             [--alpamayo-max-weight FLOAT]
 EOF
 }
 
@@ -32,6 +35,14 @@ while [ "$#" -gt 0 ]; do
             ;;
         --config)
             VISIONPILOT_CONFIG="$2"
+            shift 2
+            ;;
+        --alpamayo-guidance)
+            ALPAMAYO_GUIDANCE="$2"
+            shift 2
+            ;;
+        --alpamayo-max-weight)
+            ALPAMAYO_MAX_WEIGHT="$2"
             shift 2
             ;;
         -h|--help)
@@ -67,6 +78,17 @@ else
     VISIONPILOT_CONFIG="$config_dir/vision_pilot.conf"
 fi
 [ -s "$VISIONPILOT_CONFIG" ] || { echo "error: VisionPilot config is missing: $VISIONPILOT_CONFIG" >&2; exit 1; }
+if [ -n "$ALPAMAYO_GUIDANCE" ]; then
+    ALPAMAYO_GUIDANCE="$(realpath -m "$ALPAMAYO_GUIDANCE")"
+    [ -s "$ALPAMAYO_GUIDANCE" ] || {
+        echo "error: Alpamayo guidance is missing: $ALPAMAYO_GUIDANCE" >&2
+        exit 1
+    }
+    [ "$(dirname "$ALPAMAYO_GUIDANCE")" = "$DATASET" ] || {
+        echo "error: Alpamayo guidance must be inside the shared dataset directory" >&2
+        exit 1
+    }
+fi
 
 if docker info >/dev/null 2>&1; then
     DOCKER=(docker)
@@ -83,10 +105,20 @@ output_csv="${OUTPUT_PREFIX}.csv"
 output_log="${OUTPUT_PREFIX}.log"
 output_dir="$(dirname "$OUTPUT_PREFIX")"
 
+docker_env=(
+    -e QT_QPA_PLATFORM=offscreen
+    -e VISIONPILOT_OUTPUT_VIDEO="/output/$(basename "$output_video")"
+    -e VISIONPILOT_OUTPUT_CSV="/output/$(basename "$output_csv")"
+)
+if [ -n "$ALPAMAYO_GUIDANCE" ]; then
+    docker_env+=(
+        -e VISIONPILOT_ALPAMAYO_GUIDANCE="/data/$(basename "$ALPAMAYO_GUIDANCE")"
+        -e VISIONPILOT_ALPAMAYO_MAX_WEIGHT="$ALPAMAYO_MAX_WEIGHT"
+    )
+fi
+
 "${DOCKER[@]}" run --rm --gpus all \
-    -e QT_QPA_PLATFORM=offscreen \
-    -e VISIONPILOT_OUTPUT_VIDEO="/output/$(basename "$output_video")" \
-    -e VISIONPILOT_OUTPUT_CSV="/output/$(basename "$output_csv")" \
+    "${docker_env[@]}" \
     -v "$DATASET:/data:ro" \
     -v "$output_dir:/output:rw" \
     -v "$VISIONPILOT_CONFIG:/usr/share/visionpilot/config/vision_pilot.conf:ro" \
@@ -107,6 +139,16 @@ grep -q '\[OnnxEngine\] provider=cuda' "$output_log" || {
     echo "error: log does not prove that the CUDA execution provider was selected" >&2
     exit 1
 }
+if [ -n "$ALPAMAYO_GUIDANCE" ]; then
+    grep -q '\[NativeFusion\] Loaded' "$output_log" || {
+        echo "error: VisionPilot image does not contain the native Alpamayo fusion module" >&2
+        exit 1
+    }
+    grep -q 'alpamayo_weight' "$output_csv" || {
+        echo "error: VisionPilot CSV does not contain native-fusion telemetry" >&2
+        exit 1
+    }
+fi
 
 ffprobe -v error -select_streams v:0 \
     -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,duration \

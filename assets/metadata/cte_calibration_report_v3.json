@@ -1,0 +1,26 @@
+{
+  "method": "median raw CTE over the initial valid calibration frames",
+  "calibration_frames_requested": 10,
+  "calibration_frames_used": 10,
+  "minimum_path_inliers": 8,
+  "raw_cte_samples_m": [
+    -0.898369,
+    -0.768617,
+    -0.372792,
+    -0.293066,
+    -0.266404,
+    -0.817947,
+    -0.785577,
+    -0.812025,
+    -0.863512,
+    -0.974705
+  ],
+  "cte_bias_m": -0.798801,
+  "applied": false,
+  "applied_cte_bias_m": 0.0,
+  "warning_threshold_m": 1.8,
+  "uncalibrated_warning_fraction": 0.0,
+  "estimated_calibrated_warning_fraction": 0.0,
+  "selected_warning_fraction": 0.0,
+  "note": "The measured zero point is a dataset/camera/model calibration. It must be regenerated for a different camera or mounting geometry."
+}
