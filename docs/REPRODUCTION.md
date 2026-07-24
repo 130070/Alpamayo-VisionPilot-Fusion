@@ -125,6 +125,22 @@ incremental cache after every completed window:
 Interrupted runs resume from that cache. The script refuses to load the model below its configured
 free-GPU-memory guard.
 
+To run several turning scenes with one Alpamayo model load, use the optional multi-scene runner:
+
+```bash
+cd "$HOME/alpamayo1.5"
+source a1_5_venv/bin/activate
+export PYTHONUNBUFFERED=1
+
+python "$HOME/Alpamayo-VisionPilot-Fusion/scripts/alpamayo_multiscene.py" \
+  --output-dir outputs/alpamayo_fusion_multiscene_v12 \
+  2>&1 | tee outputs/alpamayo_fusion_multiscene_v12.log
+```
+
+This is useful for searching stronger Alpamayo turning examples. When you later run fusion, always
+set `ALPAMAYO_CACHE`, `FUSION_CLIP_ID`, and `FUSION_START_SECONDS` so the Alpamayo cache and the
+VisionPilot shared-input video refer to the same PhysicalAI-AV clip and segment.
+
 ## 7. Build The CUDA 12 VisionPilot Image
 
 The verified VisionPilot release archive uses CUDA 13, which is not compatible with driver 535.
@@ -168,16 +184,98 @@ HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" scripts/run_fusion.sh \
   2>&1 | tee outputs/fusion_run.log
 ```
 
-The script performs five actual stages:
+The default settings reproduce the verified baseline clip:
+
+```text
+FUSION_CLIP_ID=030c760c-ae38-49aa-9ad8-f5650a545d26
+FUSION_START_SECONDS=5.1
+FUSION_LANE_DEPARTURE_THRESHOLD=1.8
+ALPAMAYO_CACHE=$HOME/alpamayo1.5/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt
+```
+
+To fuse a different clip or turning segment, generate a matching Alpamayo cache first, then run:
+
+```bash
+FUSION_CLIP_ID=<PHYSICALAI_AV_CLIP_ID> \
+FUSION_START_SECONDS=<START_SECONDS> \
+FUSION_NEAR_DISTANCE=<NEAR_ROAD_POINT_METERS> \
+FUSION_FAR_DISTANCE=<FAR_ROAD_POINT_METERS> \
+FUSION_LANE_DEPARTURE_THRESHOLD=1.8 \
+ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/<matching-cache>.pt" \
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/run_fusion.sh 2>&1 | tee outputs/fusion_run.log
+```
+
+If `export_shared_input.py` reports that calibration points are outside the resized image, increase
+`FUSION_NEAR_DISTANCE` or reduce `FUSION_LANE_WIDTH` for that clip. This can happen on tight
+turning segments where the default `6 m` near road points are below or outside the front camera.
+
+The script performs six actual stages:
 
 1. Exports 50 clean front-camera frames, measured ego speed, dataset-derived homography, and timestamps.
 2. Runs an uncalibrated VisionPilot CUDA pass on those exact frames.
 3. Estimates the CTE zero point from the median raw CTE of the first 10 valid path estimates.
-4. Runs VisionPilot again with the generated temporary calibration configuration.
+4. Applies the CTE bias only when it strictly reduces the lane-warning fraction, then runs
+   VisionPilot again with the generated temporary calibration configuration.
 5. Projects the ground-truth-free Alpamayo medoid trajectory into the calibrated VisionPilot frames
-   and merges both telemetry streams.
+   and merges both telemetry streams, including `cte_m`, `raw_cte_m`, path-validity fields, and a
+   readable CTE-derived lane-departure field.
+6. Restores VisionPilot's fixed warning-HUD area from the clean shared-input frame whenever the
+   derived CTE lane-departure state is `none`, so stale internal yellow warning graphics do not
+   contradict the exported telemetry.
 
 No side-by-side source videos are used.
+
+For the v1.2 multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
+been generated:
+
+```bash
+cd "$HOME/Alpamayo-VisionPilot-Fusion"
+
+FUSION_CLIP_ID=c9c045a3-ebe9-4569-9ce3-a44068cf2e3b \
+FUSION_START_SECONDS=2.0 \
+FUSION_OUTPUT_DIR=outputs/multiscene/left_turn_18m/final \
+FUSION_WORK_DIR=outputs/multiscene/left_turn_18m/work \
+ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/left_turn_18m/left_turn_18m_results.pt" \
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/run_fusion.sh
+
+FUSION_CLIP_ID=82f9f689-6efb-4eb3-af10-070b52eeca22 \
+FUSION_START_SECONDS=4.0 \
+FUSION_NEAR_DISTANCE=10.0 \
+FUSION_OUTPUT_DIR=outputs/multiscene/right_turn_14m/final \
+FUSION_WORK_DIR=outputs/multiscene/right_turn_14m/work \
+ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/right_turn_14m/right_turn_14m_results.pt" \
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/run_fusion.sh
+
+FUSION_CLIP_ID=b7dd3c46-ca94-4ffa-a8cf-3a13350c8aba \
+FUSION_START_SECONDS=5.0 \
+FUSION_OUTPUT_DIR=outputs/multiscene/left_turn_5m/final \
+FUSION_WORK_DIR=outputs/multiscene/left_turn_5m/work \
+ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/left_turn_5m/left_turn_5m_results.pt" \
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/run_fusion.sh
+```
+
+Then build the 2x2 cover video:
+
+```bash
+mkdir -p outputs/fusion_v12_2x2
+ffmpeg -y \
+  -i outputs/final/alpamayo_visionpilot_fusion.mp4 \
+  -i outputs/multiscene/left_turn_18m/final/alpamayo_visionpilot_fusion.mp4 \
+  -i outputs/multiscene/right_turn_14m/final/alpamayo_visionpilot_fusion.mp4 \
+  -i outputs/multiscene/left_turn_5m/final/alpamayo_visionpilot_fusion.mp4 \
+  -filter_complex "[0:v]scale=640:360[v0];[1:v]scale=640:360[v1];[2:v]scale=640:360[v2];[3:v]scale=640:360[v3];[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|640_0|0_360|640_360[v]" \
+  -map "[v]" -c:v libx264 -pix_fmt yuv420p -r 5 \
+  outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4
+
+ffmpeg -y -ss 4 \
+  -i outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4 \
+  -frames:v 1 \
+  outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2_poster.jpg
+```
 
 ## 10. Verify The Final Media
 
@@ -211,6 +309,9 @@ grep '\[OnnxEngine\] provider=cuda' \
 cat outputs/final/cte_calibration_report.json
 ```
 
+For v1.2, the default demo report should show `warning_threshold_m` as `1.8` and
+`selected_warning_fraction` as `0.0`.
+
 Run the environment checker again. It now validates the final MP4 too:
 
 ```bash
@@ -226,6 +327,7 @@ scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/alpama
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_telemetry.csv .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_metadata.json .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/cte_calibration_report.json .
+scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4 .
 ```
 
 ## Troubleshooting
@@ -261,5 +363,8 @@ homography and do not have Alpamayo's required multi-camera/ego-history inputs.
 ### `Left Lane Departure` remains on most frames
 
 Inspect `outputs/final/cte_calibration_report.json` and confirm that both VisionPilot passes ran.
-Do not copy this repository's measured bias to another camera. Delete only `outputs/work/visionpilot`
-and rerun `scripts/run_fusion.sh` so the pipeline estimates that camera/model pair again.
+For a normal `3.6 m` lane, keep `FUSION_LANE_DEPARTURE_THRESHOLD=1.8`; a very low value such as
+`0.5` is useful for sensitivity testing but can make normal turning scenes look like false lane
+departures. Do not copy this repository's measured bias to another camera. Delete only
+`outputs/work/visionpilot` and rerun `scripts/run_fusion.sh` so the pipeline estimates that
+camera/model pair again.

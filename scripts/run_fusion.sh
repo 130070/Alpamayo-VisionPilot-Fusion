@@ -8,6 +8,12 @@ VISIONPILOT_ROOT="${VISIONPILOT_ROOT:-$HOME/vision_pilot}"
 WORK_DIR="${FUSION_WORK_DIR:-$PROJECT_ROOT/outputs/work}"
 FINAL_DIR="${FUSION_OUTPUT_DIR:-$PROJECT_ROOT/outputs/final}"
 ALPAMAYO_CACHE="${ALPAMAYO_CACHE:-$ALPAMAYO_ROOT/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt}"
+FUSION_CLIP_ID="${FUSION_CLIP_ID:-030c760c-ae38-49aa-9ad8-f5650a545d26}"
+FUSION_START_SECONDS="${FUSION_START_SECONDS:-5.1}"
+FUSION_NEAR_DISTANCE="${FUSION_NEAR_DISTANCE:-6.0}"
+FUSION_FAR_DISTANCE="${FUSION_FAR_DISTANCE:-30.0}"
+FUSION_LANE_WIDTH="${FUSION_LANE_WIDTH:-3.6}"
+FUSION_LANE_DEPARTURE_THRESHOLD="${FUSION_LANE_DEPARTURE_THRESHOLD:-1.8}"
 
 for command in ffmpeg ffprobe docker; do
     command -v "$command" >/dev/null 2>&1 || {
@@ -36,6 +42,11 @@ echo "[1/5] Exporting the same PhysicalAI-AV camera stream, speed, and calibrati
 HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" PYTHONUNBUFFERED=1 \
     "$python_bin" "$SCRIPT_DIR/export_shared_input.py" \
     --alpamayo-root "$ALPAMAYO_ROOT" \
+    --clip-id "$FUSION_CLIP_ID" \
+    --start-seconds "$FUSION_START_SECONDS" \
+    --near-distance "$FUSION_NEAR_DISTANCE" \
+    --far-distance "$FUSION_FAR_DISTANCE" \
+    --lane-width "$FUSION_LANE_WIDTH" \
     --output-dir "$shared_dir"
 
 echo "[2/5] Running an uncalibrated VisionPilot pass to measure the CTE zero point"
@@ -49,7 +60,8 @@ echo "[3/5] Generating a camera/model-specific CTE calibration"
     --csv "${calibration_prefix}.csv" \
     --base-config "$VISIONPILOT_ROOT/VisionPilot/config/vision_pilot.conf" \
     --output-config "$calibrated_config" \
-    --report "$calibration_report"
+    --report "$calibration_report" \
+    --warning-threshold "$FUSION_LANE_DEPARTURE_THRESHOLD"
 
 echo "[4/5] Running the calibrated VisionPilot CUDA pass"
 VISIONPILOT_ROOT="$VISIONPILOT_ROOT" \
@@ -66,6 +78,9 @@ HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" PYTHONUNBUFFERED=1 \
     --shared-metadata "$shared_dir/shared_input_metadata.json" \
     --visionpilot-video "${vision_prefix}.mp4" \
     --visionpilot-csv "${vision_prefix}.csv" \
+    --clean-video "$shared_dir/input.mp4" \
+    --calibration-report "$calibration_report" \
+    --lane-departure-threshold "$FUSION_LANE_DEPARTURE_THRESHOLD" \
     --output-dir "$FINAL_DIR"
 
 cp "$calibration_report" "$FINAL_DIR/cte_calibration_report.json"

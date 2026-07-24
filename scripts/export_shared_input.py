@@ -97,6 +97,7 @@ def main() -> int:
         raise ValueError("FPS and duration must be positive")
 
     demo = load_alpamayo_demo(alpamayo_root)
+    demo.CLIP_ID = args.clip_id
     avdi = physical_ai_av.PhysicalAIAVDatasetInterface()
     frame_count = int(round(args.duration_seconds * args.fps))
     start_us = int(round(args.start_seconds * 1_000_000))

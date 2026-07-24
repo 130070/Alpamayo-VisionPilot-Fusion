@@ -16,8 +16,11 @@
     -0.974705
   ],
   "cte_bias_m": -0.798801,
-  "warning_threshold_m": 0.5,
-  "uncalibrated_warning_fraction": 0.6938775510204082,
+  "applied": false,
+  "applied_cte_bias_m": 0.0,
+  "warning_threshold_m": 1.8,
+  "uncalibrated_warning_fraction": 0.0,
   "estimated_calibrated_warning_fraction": 0.0,
+  "selected_warning_fraction": 0.0,
   "note": "The measured zero point is a dataset/camera/model calibration. It must be regenerated for a different camera or mounting geometry."
 }

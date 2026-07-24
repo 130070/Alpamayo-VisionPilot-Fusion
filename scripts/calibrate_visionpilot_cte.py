@@ -19,6 +19,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibration-frames", type=int, default=10)
     parser.add_argument("--minimum-inliers", type=int, default=8)
     parser.add_argument("--maximum-abs-bias", type=float, default=1.5)
+    parser.add_argument(
+        "--warning-threshold",
+        type=float,
+        default=1.8,
+        help=(
+            "CTE warning threshold in meters. The default is half of a 3.6 m lane, "
+            "which avoids treating normal centered driving noise as lane departure."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -62,12 +71,21 @@ def main() -> int:
         )
 
     all_filtered = [float(row["cte_m"]) for row in rows if row.get("path_valid") == "1"]
-    before_warning_fraction = sum(abs(value) > 0.5 for value in all_filtered) / len(all_filtered)
+    before_warning_fraction = (
+        sum(abs(value) > args.warning_threshold for value in all_filtered) / len(all_filtered)
+    )
     estimated_after = [value - bias for value in all_filtered]
-    estimated_warning_fraction = sum(abs(value) > 0.5 for value in estimated_after) / len(estimated_after)
+    estimated_warning_fraction = (
+        sum(abs(value) > args.warning_threshold for value in estimated_after) / len(estimated_after)
+    )
+    should_apply_bias = estimated_warning_fraction < before_warning_fraction
+    applied_bias = bias if should_apply_bias else 0.0
+    selected_warning_fraction = (
+        estimated_warning_fraction if should_apply_bias else before_warning_fraction
+    )
 
     base_text = args.base_config.read_text(encoding="utf-8")
-    output_text = set_config_value(base_text, "fusion.cte_bias_m", f"{bias:.9f}")
+    output_text = set_config_value(base_text, "fusion.cte_bias_m", f"{applied_bias:.9f}")
     args.output_config.parent.mkdir(parents=True, exist_ok=True)
     args.output_config.write_text(output_text, encoding="utf-8")
 
@@ -78,9 +96,12 @@ def main() -> int:
         "minimum_path_inliers": args.minimum_inliers,
         "raw_cte_samples_m": raw_cte,
         "cte_bias_m": bias,
-        "warning_threshold_m": 0.5,
+        "applied": should_apply_bias,
+        "applied_cte_bias_m": applied_bias,
+        "warning_threshold_m": args.warning_threshold,
         "uncalibrated_warning_fraction": before_warning_fraction,
         "estimated_calibrated_warning_fraction": estimated_warning_fraction,
+        "selected_warning_fraction": selected_warning_fraction,
         "note": (
             "The measured zero point is a dataset/camera/model calibration. "
             "It must be regenerated for a different camera or mounting geometry."
@@ -89,9 +110,11 @@ def main() -> int:
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"CTE bias: {bias:+.6f} m")
+    print(f"Applied bias: {applied_bias:+.6f} m")
     print(f"Calibration rows: {len(valid)}")
     print(f"Warning fraction before: {before_warning_fraction:.3f}")
     print(f"Estimated after: {estimated_warning_fraction:.3f}")
+    print(f"Selected warning fraction: {selected_warning_fraction:.3f}")
     print(f"Config: {args.output_config}")
     print(f"Report: {args.report}")
     return 0

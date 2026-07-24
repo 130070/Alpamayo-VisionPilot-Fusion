@@ -30,6 +30,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--shared-metadata", type=Path, required=True)
     parser.add_argument("--visionpilot-video", type=Path, required=True)
     parser.add_argument("--visionpilot-csv", type=Path, required=True)
+    parser.add_argument(
+        "--clean-video",
+        type=Path,
+        help=(
+            "Optional clean shared-input video. When the derived CTE lane-departure state is none, "
+            "the renderer restores VisionPilot's fixed lane-warning HUD area from this clean frame "
+            "so stale internal warning graphics do not contradict the exported telemetry."
+        ),
+    )
+    parser.add_argument("--calibration-report", type=Path)
+    parser.add_argument(
+        "--lane-departure-threshold",
+        type=float,
+        default=None,
+        help=(
+            "CTE threshold in meters for the derived lane-departure field. "
+            "Defaults to half the exported lane width when available, otherwise "
+            "the calibration report threshold, otherwise 1.8 m."
+        ),
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     return parser.parse_args()
 
@@ -207,11 +227,48 @@ def telemetry_value(row: dict[str, str], key: str, default: float = 0.0) -> floa
         return default
 
 
+def lane_departure_state(row: dict[str, str] | None, threshold: float) -> str:
+    if row is None or row.get("path_valid") != "1":
+        return ""
+    cte = telemetry_value(row, "cte_m", 0.0)
+    if cte < -threshold:
+        return "left"
+    if cte > threshold:
+        return "right"
+    return "none"
+
+
+def lane_departure_threshold(shared: dict, calibration: dict, override: float | None) -> float:
+    if override is not None:
+        return override
+    try:
+        lane_width = float(shared.get("calibration", {}).get("lane_width_m", 0.0))
+        if lane_width > 0:
+            return lane_width / 2.0
+    except (TypeError, ValueError):
+        pass
+    return float(calibration.get("warning_threshold_m", 1.8))
+
+
+def suppress_stale_lane_warning_hud(
+    frame: np.ndarray, clean_frame: np.ndarray | None, departure: str
+) -> np.ndarray:
+    if clean_frame is None or departure != "none":
+        return frame
+    restored = frame.copy()
+    height, width = restored.shape[:2]
+    hud_width = min(width, 132)
+    hud_height = min(height, 330)
+    restored[:hud_height, :hud_width] = clean_frame[:hud_height, :hud_width]
+    return restored
+
+
 def build_canvas(
     frame: np.ndarray,
     result: dict,
     telemetry: dict[str, str] | None,
     relative_seconds: float,
+    lane_warning_threshold_m: float,
 ) -> np.ndarray:
     visual = np.asarray(
         Image.fromarray(frame).resize((CANVAS_WIDTH, VIDEO_HEIGHT), Image.Resampling.LANCZOS)
@@ -243,11 +300,14 @@ def build_canvas(
         steering = telemetry_value(telemetry, "steering_rad")
         acceleration = telemetry_value(telemetry, "acceleration_ms2")
         latency = telemetry_value(telemetry, "parallel_wall_ms")
+        cte = telemetry_value(telemetry, "cte_m")
+        departure = lane_departure_state(telemetry, lane_warning_threshold_m)
+        departure_text = departure.upper() if departure and departure != "none" else "none"
         metrics = [
-            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text}",
-            f"steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2 | {latency:.1f} ms",
+            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text} | CTE {cte:+.2f} m",
+            f"lane departure {departure_text} | steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2",
             f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
-            f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m",
+            f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m | {latency:.1f} ms",
         ]
     for index, line in enumerate(metrics):
         draw.text((825, VIDEO_HEIGHT + 9 + index * 26), line, font=small, fill=(225, 230, 236))
@@ -261,11 +321,29 @@ def main() -> int:
     shared = json.loads(args.shared_metadata.read_text(encoding="utf-8"))
     demo = load_alpamayo_demo(args.alpamayo_root.expanduser().resolve())
     cache = torch.load(args.cache, map_location="cpu", weights_only=False)
+    if cache.get("clip_id") != shared["clip_id"]:
+        raise RuntimeError(
+            f"Alpamayo cache clip {cache.get('clip_id')} does not match shared input "
+            f"clip {shared['clip_id']}"
+        )
+    demo.CLIP_ID = shared["clip_id"]
     results = sorted(cache["results"], key=lambda item: int(item["t0_us"]))
     if not results:
         raise RuntimeError("Alpamayo cache contains no inference windows")
+    calibration = {}
+    if args.calibration_report and args.calibration_report.is_file():
+        calibration = json.loads(args.calibration_report.read_text(encoding="utf-8"))
+    lane_warning_threshold_m = lane_departure_threshold(
+        shared, calibration, args.lane_departure_threshold
+    )
 
     vision_frames = load_video(args.visionpilot_video)
+    clean_frames = load_video(args.clean_video) if args.clean_video else None
+    if clean_frames is not None and len(clean_frames) != len(vision_frames):
+        raise RuntimeError(
+            f"Clean video and VisionPilot video must have the same frame count; "
+            f"clean={len(clean_frames)}, visionpilot={len(vision_frames)}"
+        )
     telemetry_rows = load_telemetry(args.visionpilot_csv)
     expected_fps = float(shared["fps"])
     if len(telemetry_rows) != len(vision_frames) - 1:
@@ -289,10 +367,15 @@ def main() -> int:
             key=lambda item: int(item["t0_us"]),
             default=results[0],
         )
+        departure = lane_departure_state(telemetry, lane_warning_threshold_m)
+        clean_frame = clean_frames[index] if clean_frames is not None else None
+        frame = suppress_stale_lane_warning_hud(frame, clean_frame, departure)
         projected = project_result(demo, active, timestamp_us, context)
         overlaid = draw_alpamayo_overlay(frame, projected)
         relative_seconds = source_frame_id / expected_fps
-        fused_frames.append(build_canvas(overlaid, active, telemetry, relative_seconds))
+        fused_frames.append(
+            build_canvas(overlaid, active, telemetry, relative_seconds, lane_warning_threshold_m)
+        )
         merged_rows.append(
             {
                 "output_frame": index,
@@ -307,6 +390,12 @@ def main() -> int:
                 "alpamayo_trajectory_spread_m": f"{float(active.get('trajectory_spread_m', 0.0)):.6f}",
                 "alpamayo_coc": selected_coc(active),
                 "visionpilot_speed_mps": telemetry.get("ego_speed_ms", "") if telemetry else "",
+                "visionpilot_cte_m": telemetry.get("cte_m", "") if telemetry else "",
+                "visionpilot_raw_cte_m": telemetry.get("raw_cte_m", "") if telemetry else "",
+                "visionpilot_lane_departure_from_cte": departure,
+                "visionpilot_path_valid": telemetry.get("path_valid", "") if telemetry else "",
+                "visionpilot_path_inliers": telemetry.get("path_inliers", "") if telemetry else "",
+                "visionpilot_path_points": telemetry.get("path_points", "") if telemetry else "",
                 "visionpilot_cipo_distance_m": telemetry.get("cipo_distance_m", "") if telemetry else "",
                 "visionpilot_steering_rad": telemetry.get("steering_rad", "") if telemetry else "",
                 "visionpilot_acceleration_mps2": telemetry.get("acceleration_ms2", "") if telemetry else "",
@@ -338,6 +427,13 @@ def main() -> int:
         "duration_seconds": len(fused_frames) / expected_fps,
         "source_frame_ids": [int(row["source_frame_id"]) for row in merged_rows],
         "visionpilot_warmup_frames": 1,
+        "visionpilot_stale_lane_warning_hud_suppression": bool(clean_frames is not None),
+        "visionpilot_lane_departure_from_cte": {
+            "warning_threshold_m": lane_warning_threshold_m,
+            "field": "visionpilot_lane_departure_from_cte",
+            "source": "derived from calibrated VisionPilot cte_m in the CSV",
+        },
+        "visionpilot_cte_calibration": calibration,
         "alpamayo_windows": len(results),
         "alpamayo_num_samples_per_window": [int(result.get("num_traj_samples", 1)) for result in results],
         "alpamayo_selection": "medoid by pairwise trajectory distance; ground truth is not used for selection",

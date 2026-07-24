@@ -1,51 +1,51 @@
-output_frame,source_frame_id,visionpilot_model_frame_id,relative_seconds,alpamayo_t0_seconds,alpamayo_minade_m,alpamayo_selected_ade_m,alpamayo_num_samples,alpamayo_selected_sample_index,alpamayo_trajectory_spread_m,alpamayo_coc,visionpilot_speed_mps,visionpilot_cipo_distance_m,visionpilot_steering_rad,visionpilot_acceleration_mps2,visionpilot_latency_ms
-0,0,,0.000,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,,,,,
-1,1,2,0.200,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.58562,13.3237,0.350446,-0.402625,5011.52
-2,2,3,0.400,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.51672,13.3112,0.436332,-0.37239,32.2478
-3,3,4,0.600,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.44079,13.1945,0.436332,-0.389689,38.9465
-4,4,5,0.800,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.37018,13.1846,0.371596,-0.359186,29.0637
-5,5,6,1.000,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.30572,13.2568,0.163348,-0.310697,30.8599
-6,6,7,1.200,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.23649,13.399,0.0508175,-0.231124,28.163
-7,7,8,1.400,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.15827,13.2958,0.00467405,-0.206398,32.0632
-8,8,9,1.600,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.09161,13.2514,0.00118823,-0.203064,28.2838
-9,9,10,1.800,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.0315,13.4433,0.0313145,-0.130465,23.8976
-10,10,11,2.000,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.95259,13.4527,0.0830241,-0.104264,39.2198
-11,11,12,2.200,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.86666,13.3652,0.169142,-0.0608106,22.0796
-12,12,13,2.400,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.79166,13.2753,0.288057,-0.0941222,30.3143
-13,13,14,2.600,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.71045,13.2471,0.406749,-0.130738,26.8482
-14,14,15,2.800,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.61529,13.2568,0.436332,-0.0987919,29.9624
-15,15,16,3.000,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.52403,13.3546,0.436332,-0.0558183,23.6492
-16,16,17,3.200,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.44072,13.4771,0.436332,-0.0252564,32.1779
-17,17,18,3.400,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.35008,13.3437,0.436332,-0.00827309,31.3886
-18,18,19,3.600,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.24473,13.1662,0.436332,-0.0178915,32.7907
-19,19,20,3.800,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.16488,13.1866,0.436332,-0.0086775,29.5945
-20,20,21,4.000,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,7.05239,13.0907,0.436332,0.0260838,28.5484
-21,21,22,4.200,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.96049,13.1316,0.436332,0.0664101,35.2404
-22,22,23,4.400,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.89143,13.4313,0.436332,0.143878,29.2449
-23,23,24,4.600,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.79734,13.3492,0.436332,0.167667,29.5365
-24,24,25,4.800,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.71052,13.3882,0.436332,0.235645,30.6284
-25,25,26,5.000,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.62139,13.4466,0.436332,0.269327,28.1641
-26,26,27,5.200,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.53987,13.6697,0.436332,0.321953,25.2456
-27,27,28,5.400,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.47014,13.6787,0.436332,0.357764,36.3134
-28,28,29,5.600,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.41367,13.6265,0.436332,0.360243,27.0985
-29,29,30,5.800,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.37951,13.7392,0.436332,0.367832,26.4673
-30,30,31,6.000,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.3654,13.8283,0.401328,0.399997,26.5719
-31,31,32,6.200,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.38125,13.927,0.199802,0.405893,27.0473
-32,32,33,6.400,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.40571,14.1192,-0.00477556,0.407039,95.2643
-33,33,34,6.600,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.43223,14.3237,-0.219801,0.430579,25.7811
-34,34,35,6.800,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.47595,14.4546,-0.373193,0.434924,29.0065
-35,35,36,7.000,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.53403,14.5925,-0.436332,0.447965,31.2813
-36,36,37,7.200,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.61067,14.5984,-0.436332,0.424985,23.8305
-37,37,38,7.400,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.69401,14.9203,-0.436332,0.42874,31.475
-38,38,39,7.600,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.78879,14.9649,-0.436332,0.405109,40.2187
-39,39,40,7.800,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.91016,15.1372,-0.436332,0.40195,20.9636
-40,40,41,8.000,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.04291,15.5506,-0.286848,0.420391,32.168
-41,41,42,8.200,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.21896,16.319,-0.210704,0.459667,27.2123
-42,42,43,8.400,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.37827,16.3771,-0.166749,0.448042,39.3591
-43,43,44,8.600,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.48858,16.073,-0.158844,0.400342,27.0983
-44,44,45,8.800,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.63171,16.2633,-0.219669,0.364942,30.5258
-45,45,46,9.000,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.77826,16.2318,-0.230268,0.344264,30.2482
-46,46,47,9.200,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.90703,16.1717,-0.278859,0.319293,32.1839
-47,47,48,9.400,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.0488,16.3605,-0.27931,0.293708,23.0859
-48,48,49,9.600,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.20264,16.5472,-0.264944,0.274746,30.6633
-49,49,50,9.800,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.36272,16.4424,-0.237775,0.216649,30.1855
+output_frame,source_frame_id,visionpilot_model_frame_id,relative_seconds,alpamayo_t0_seconds,alpamayo_minade_m,alpamayo_selected_ade_m,alpamayo_num_samples,alpamayo_selected_sample_index,alpamayo_trajectory_spread_m,alpamayo_coc,visionpilot_speed_mps,visionpilot_cte_m,visionpilot_raw_cte_m,visionpilot_lane_departure_from_cte,visionpilot_path_valid,visionpilot_path_inliers,visionpilot_path_points,visionpilot_cipo_distance_m,visionpilot_steering_rad,visionpilot_acceleration_mps2,visionpilot_latency_ms
+0,0,,0.000,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,,,,,,,,,,,
+1,1,2,0.200,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.58562,-0.90147,-0.898369,none,1,34,34,13.2459,0.436332,-0.385504,5369.79
+2,2,3,0.400,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.51672,-0.831826,-0.736104,none,1,30,33,13.1496,0.436332,-0.411942,30.0559
+3,3,4,0.600,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.44079,-0.742272,-0.372792,none,1,28,33,12.9937,0.436332,-0.434762,34.6853
+4,4,5,0.800,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.37018,-0.662187,-0.293066,none,1,33,33,13.0869,0.436332,-0.424098,28.9684
+5,5,6,1.000,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.30572,-0.572005,-0.266404,none,1,33,33,13.2115,0.436332,-0.381082,41.6694
+6,6,7,1.200,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.23649,-0.535016,-0.786168,none,1,31,33,13.3063,0.436332,-0.331241,29.4946
+7,7,8,1.400,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.15827,-0.535711,-0.785577,none,1,32,32,13.4255,0.436332,-0.225309,35.3667
+8,8,9,1.600,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.09161,-0.55943,-0.812025,none,1,32,32,13.6038,0.436332,-0.151012,24.0409
+9,9,10,1.800,5.100,0.933574,0.933574,4,0,0.940992,Nudge to the left to clear the construction equipment blocking the right side of our lane,8.0315,-0.594524,-0.863512,none,1,32,32,13.6779,0.436332,-0.129547,23.3801
+10,10,11,2.000,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.95259,-0.644582,-0.974705,none,1,33,33,13.4862,0.436332,-0.151317,30.1598
+11,11,12,2.200,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.86666,-0.70787,-1.14193,none,1,33,33,13.3756,0.436332,-0.122149,24.0923
+12,12,13,2.400,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.79166,-0.766075,-1.21552,none,1,31,33,13.4557,0.436332,-0.075859,27.93
+13,13,14,2.600,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.71045,-0.826289,-1.31581,none,1,33,33,13.4758,0.436332,-0.00697849,32.5791
+14,14,15,2.800,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.61529,-0.888862,-1.21262,none,1,31,33,13.4712,0.436332,0.0415771,33.6003
+15,15,16,3.000,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.52403,-0.915519,-0.716194,none,1,28,33,13.6015,0.436332,0.0875446,38.3489
+16,16,17,3.200,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.44072,-0.938302,-0.930092,none,1,34,34,13.7934,0.436332,0.119887,40.1452
+17,17,18,3.400,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.35008,-0.959004,-1.05753,none,1,33,33,13.437,0.436332,0.0759598,29.1841
+18,18,19,3.600,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.24473,-0.95918,-0.846522,none,1,32,32,13.3744,0.436332,0.0990917,44.659
+19,19,20,3.800,7.100,0.720157,0.896142,4,0,0.924589,Keep distance to the lead vehicle since it is directly ahead in our lane,7.16488,-0.946323,-0.822827,none,1,33,33,13.1861,0.436332,0.123611,40.7752
+20,20,21,4.000,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,7.05239,-0.931701,-0.912633,none,1,33,33,13.1128,0.436332,0.172385,35.4675
+21,21,22,4.200,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.96049,-0.923959,-0.905008,none,1,30,33,13.2208,0.436332,0.182064,36.7368
+22,22,23,4.400,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.89143,-0.934433,-0.910251,none,1,29,33,13.3762,0.436332,0.226127,31.669
+23,23,24,4.600,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.79734,-0.9431,-0.927997,none,1,31,33,13.3958,0.436332,0.236314,34.8558
+24,24,25,4.800,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.71052,-0.936595,-0.786654,none,1,31,32,13.4446,0.436332,0.299742,46.5417
+25,25,26,5.000,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.62139,-0.923493,-0.87258,none,1,33,33,13.3827,0.436332,0.323082,24.6771
+26,26,27,5.200,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.53987,-0.914556,-0.922189,none,1,32,34,13.6082,0.436332,0.366852,36.6522
+27,27,28,5.400,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.47014,-0.908304,-0.867411,none,1,30,34,13.7473,0.436332,0.385513,33.347
+28,28,29,5.600,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.41367,-0.918355,-0.861866,none,1,29,33,13.6715,0.436332,0.414488,35.5466
+29,29,30,5.800,9.100,0.196331,0.196331,4,2,0.518215,Keep distance to the lead vehicle since it is directly ahead in our lane,6.37951,-0.847621,-0.00200194,none,1,33,33,13.721,0.436332,0.447136,25.5517
+30,30,31,6.000,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.3654,-0.777172,-0.422232,none,1,34,34,13.9463,0.436332,0.468441,26.9249
+31,31,32,6.200,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.38125,-0.697735,-0.215175,none,1,34,34,14.0984,0.436332,0.485832,43.0901
+32,32,33,6.400,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.40571,-0.581476,-0.161767,none,1,35,35,14.2791,0.436332,0.495341,29.4868
+33,33,34,6.600,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.43223,-0.475019,-0.285283,none,1,34,34,14.4374,0.436332,0.470222,35.8423
+34,34,35,6.800,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.47595,-0.413442,-0.211503,none,1,36,36,14.709,0.436332,0.48056,33.3353
+35,35,36,7.000,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.53403,-0.369491,-0.219201,none,1,35,35,14.8773,0.436332,0.46833,30.6628
+36,36,37,7.200,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.61067,-0.337576,-0.410098,none,1,33,33,14.977,0.436332,0.465115,39.4161
+37,37,38,7.400,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.69401,-0.328506,-0.511774,none,1,33,33,15.0529,0.436332,0.451866,26.1867
+38,38,39,7.600,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.78879,-0.346673,-0.696656,none,1,33,33,15.1249,0.436332,0.438979,30.5784
+39,39,40,7.800,11.100,0.560643,0.642077,4,1,0.369207,Nudge to the left to clear the work zone cones blocking the right side of our lane,6.91016,-0.384551,-0.708846,none,1,30,33,15.3368,0.436332,0.438007,30.9797
+40,40,41,8.000,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.04291,-0.453001,-0.498914,none,1,27,33,15.7192,0.436332,0.450271,33.8603
+41,41,42,8.200,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.21896,-0.465628,-0.0682991,none,1,34,34,16.3911,0.436332,0.441016,34.2594
+42,42,43,8.400,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.37827,-0.478089,-0.512063,none,1,31,33,16.4711,0.436332,0.401977,31.8783
+43,43,44,8.600,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.48858,-0.48144,-0.492692,none,1,31,33,16.2066,0.436332,0.322862,29.8514
+44,44,45,8.800,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.63171,-0.440521,-0.0899927,none,1,33,33,16.3825,0.436332,0.284446,39.7772
+45,45,46,9.000,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.77826,-0.467232,-0.636044,none,1,25,33,16.362,0.436332,0.249582,29.0737
+46,46,47,9.200,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,7.90703,-0.456583,-0.259398,none,1,31,32,16.3575,0.436332,0.208599,33.1369
+47,47,48,9.400,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.0488,-0.480591,-0.97206,none,1,29,33,16.4156,0.436332,0.128185,34.9464
+48,48,49,9.600,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.20264,-0.521558,-0.839363,none,1,33,33,16.679,0.436332,0.110527,30.1674
+49,49,50,9.800,13.100,0.802185,1.278914,4,3,0.654395,Nudge to the left to clear the cones blocking the right side of our lane,8.36272,-0.556064,-0.869366,none,1,33,33,16.5858,0.436332,0.024703,29.928

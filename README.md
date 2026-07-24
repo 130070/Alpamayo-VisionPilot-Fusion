@@ -1,12 +1,17 @@
-# Alpamayo + VisionPilot Shared-Input Fusion v1.1
+# Alpamayo + VisionPilot Shared-Input Fusion v1.2
 
 This project runs NVIDIA Alpamayo 1.5 and Autoware Foundation VisionPilot on the same
 PhysicalAI-AV front-camera frames, aligns both backends to one vehicle coordinate system and one
 timeline, and renders their outputs into a single video.
 
-[![Alpamayo and VisionPilot functional fusion](assets/images/alpamayo_visionpilot_fusion_poster.jpg)](assets/videos/alpamayo_visionpilot_fusion.mp4)
+<video src="assets/videos/alpamayo_visionpilot_fusion_v12_2x2.mp4" controls poster="assets/images/alpamayo_visionpilot_fusion_v12_2x2_poster.jpg"></video>
 
-[Download the verified fusion video](assets/videos/alpamayo_visionpilot_fusion.mp4) | [Merged frame telemetry](assets/telemetry/fusion_telemetry.csv) | [Exact reproduction guide](docs/REPRODUCTION.md)
+[Download the 2x2 multi-scene cover video](assets/videos/alpamayo_visionpilot_fusion_v12_2x2.mp4) | [Download the verified single-scene video](assets/videos/alpamayo_visionpilot_fusion.mp4) | [Merged frame telemetry](assets/telemetry/fusion_telemetry.csv) | [Exact reproduction guide](docs/REPRODUCTION.md)
+
+If the embedded video is not rendered by your browser, open the MP4 link directly. The poster below
+is extracted from the same 2x2 video.
+
+[![Alpamayo and VisionPilot multi-scene fusion](assets/images/alpamayo_visionpilot_fusion_v12_2x2_poster.jpg)](assets/videos/alpamayo_visionpilot_fusion_v12_2x2.mp4)
 
 ## What Is Fused
 
@@ -16,7 +21,7 @@ PhysicalAI Autonomous Vehicles dataset. It is not a side-by-side edit of unrelat
 | System | Output used in the common frame |
 |---|---|
 | Alpamayo 1.5 | Four predicted future ego trajectories, online medoid selection, derived driving corridor, ground-truth trajectory for evaluation, Chain-of-Causation text, selected ADE, and best-of-4 minADE |
-| VisionPilot | AutoDrive path, AutoSteer lane geometry and calibrated lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
+| VisionPilot | AutoDrive path, AutoSteer lane geometry, calibrated CTE, CTE-derived lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
 | Fusion layer | Shared video extraction, real ego-speed sampling, camera-derived homography, frame-ID synchronization, coordinate projection, overlay composition, and merged CSV telemetry |
 
 This is **functional inference fusion**, not neural-weight fusion. The two pretrained backends stay
@@ -36,9 +41,24 @@ in the same geometric and temporal reference frame.
 | VisionPilot provider | ONNX Runtime CUDA (`provider=cuda`) |
 | Alpamayo attention | PyTorch SDPA |
 | Alpamayo samples | `4` per window; selected by medoid without ground truth |
-| VisionPilot CTE calibration | Two-pass median zero-point calibration (`-0.798801 m` for this clip) |
-| Left-lane warning rate | `69.4%` before calibration, `0.0%` after calibration |
+| VisionPilot CTE calibration | Two-pass CTE calibration report; bias is applied only if it strictly improves the warning fraction |
+| Derived lane-departure threshold | `1.8 m`, half of a standard `3.6 m` lane, instead of the earlier overly aggressive `0.5 m` demo threshold |
+| Derived lane-departure state | `0.0%` warning after the lane-aware threshold; only the VisionPilot warm-up row is blank |
 | Mean measured ego speed | `7.371 m/s` |
+
+### v1.2 Multi-Scene Cover
+
+The current cover video combines the verified default clip with three additional turning clips:
+
+| Panel | Clip | Navigation prompt | Derived lane-departure result |
+|---|---|---|---|
+| Top left | `030c760c-ae38-49aa-9ad8-f5650a545d26` | baseline shared segment | `49/49` valid rows are `none` |
+| Top right | `c9c045a3-ebe9-4569-9ce3-a44068cf2e3b` | `Turn left in 18m` | `49/49` valid rows are `none` |
+| Bottom left | `82f9f689-6efb-4eb3-af10-070b52eeca22` | `Turn right in 14m` | `48/48` valid rows are `none` |
+| Bottom right | `b7dd3c46-ca94-4ffa-a8cf-3a13350c8aba` | `Turn left in 5m` | `47/47` valid rows are `none` |
+
+The detailed verification summary is stored in
+[`assets/metadata/fusion_v12_multiscene_summary.json`](assets/metadata/fusion_v12_multiscene_summary.json).
 
 ## Versions
 
@@ -46,6 +66,9 @@ in the same geometric and temporal reference frame.
 - `v1.1.0` adds four-sample Alpamayo inference with ground-truth-free medoid selection and an
   automatic two-pass VisionPilot CTE calibration. The calibration fixes the persistent false
   `Left Lane Departure` overlay on the verified clip.
+- `v1.2.0` adds the multi-scene runner, configurable shared-input clip/segment geometry,
+  cache-to-clip safety checks, merged CTE telemetry fields, a lane-aware `1.8 m`
+  lane-departure threshold, and the 2x2 cover video.
 
 ## How The Pipeline Works
 
@@ -91,6 +114,44 @@ python3 scripts/check_environment.py
 HF_ENDPOINT=https://hf-mirror.com scripts/run_fusion.sh
 ```
 
+By default, `scripts/run_fusion.sh` reproduces the verified baseline segment:
+
+```text
+FUSION_CLIP_ID=030c760c-ae38-49aa-9ad8-f5650a545d26
+FUSION_START_SECONDS=5.1
+FUSION_LANE_DEPARTURE_THRESHOLD=1.8
+```
+
+To run another PhysicalAI-AV segment, first generate a matching Alpamayo cache for that same clip,
+then pass both the cache path and the shared-input settings:
+
+```bash
+FUSION_CLIP_ID=<PHYSICALAI_AV_CLIP_ID> \
+FUSION_START_SECONDS=<START_SECONDS> \
+FUSION_NEAR_DISTANCE=<NEAR_ROAD_POINT_METERS> \
+FUSION_FAR_DISTANCE=<FAR_ROAD_POINT_METERS> \
+FUSION_LANE_DEPARTURE_THRESHOLD=1.8 \
+ALPAMAYO_CACHE="$HOME/alpamayo1.5/outputs/<matching-cache>.pt" \
+HF_ENDPOINT=https://hf-mirror.com \
+scripts/run_fusion.sh
+```
+
+For tight turning clips, increase `FUSION_NEAR_DISTANCE` if the near road calibration points fall
+outside the camera image.
+
+To generate the three additional Alpamayo turning caches in one model load, run:
+
+```bash
+cd "$HOME/alpamayo1.5"
+HF_ENDPOINT=https://hf-mirror.com \
+python "$HOME/Alpamayo-VisionPilot-Fusion/scripts/alpamayo_multiscene.py" \
+  --output-dir "$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12"
+```
+
+Then run `scripts/run_fusion.sh` once per scene with the matching `FUSION_CLIP_ID`,
+`FUSION_START_SECONDS`, and `ALPAMAYO_CACHE`. The exact commands are listed in
+[docs/REPRODUCTION.md](docs/REPRODUCTION.md).
+
 The final files are written to:
 
 ```text
@@ -113,15 +174,18 @@ build, the shared-input fusion run, verification, and Windows download commands.
 |-- assets
 |   |-- images
 |   |   |-- alpamayo_visionpilot_fusion_poster.jpg
+|   |   |-- alpamayo_visionpilot_fusion_v12_2x2_poster.jpg
 |   |   `-- calibration_preview.jpg
 |   |-- metadata
 |   |   |-- cte_calibration_report.json
+|   |   |-- fusion_v12_multiscene_summary.json
 |   |   |-- fusion_metadata.json
 |   |   `-- shared_input_metadata.json
 |   |-- telemetry
 |   |   `-- fusion_telemetry.csv
 |   `-- videos
-|       `-- alpamayo_visionpilot_fusion.mp4
+|       |-- alpamayo_visionpilot_fusion.mp4
+|       `-- alpamayo_visionpilot_fusion_v12_2x2.mp4
 |-- docker
 |   `-- visionpilot-cuda12.Dockerfile
 |-- docs
@@ -130,6 +194,7 @@ build, the shared-input fusion run, verification, and Windows download commands.
 `-- scripts
     |-- alpamayo_backend.py
     |-- calibrate_visionpilot_cte.py
+    |-- alpamayo_multiscene.py
     |-- check_environment.py
     |-- export_shared_input.py
     |-- render_fusion.py
@@ -146,10 +211,18 @@ buffer, so CSV inference rows begin at model `frame_id=2`. The fusion renderer m
 to the explicit warm-up frame, maps the 49 CSV rows to source indices 1 through 49, restores the
 PhysicalAI-AV 5 FPS timeline, and writes the final 50-frame video as 10 seconds at 5 FPS.
 
-VisionPilot first runs without a CTE offset. The pipeline takes the median raw CTE from the first
-10 valid path estimates, writes a temporary calibrated configuration under `outputs/work`, and
-runs VisionPilot again. This removes a camera/model zero-point bias without modifying the upstream
-VisionPilot checkout. Recalibration is mandatory for a different camera or mounting geometry.
+VisionPilot first runs without a CTE offset. The pipeline estimates the median raw CTE from the
+first 10 valid path estimates, applies it only when the estimated lane-warning fraction strictly
+improves, writes a temporary configuration under `outputs/work`, and runs VisionPilot again. The
+displayed and exported lane-departure state uses a lane-aware `1.8 m` threshold by default. This
+keeps true CTE telemetry visible while avoiding the earlier false yellow lane-departure overlay
+caused by treating a small `0.5 m` CTE as a full lane departure. Recalibration is mandatory for a
+different camera or mounting geometry.
+
+The renderer can also receive the clean shared-input MP4 through `--clean-video`. When the derived
+CTE lane-departure state is `none`, it restores VisionPilot's fixed warning-HUD area from the clean
+frame before drawing the fused overlay. This removes stale internal yellow warning graphics without
+hiding real future lane-departure events.
 
 ## Limitations
 

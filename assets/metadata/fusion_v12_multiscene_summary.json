@@ -1,0 +1,59 @@
+{
+  "version": "v1.2.0",
+  "lane_departure_threshold_m": 1.8,
+  "stale_lane_warning_hud_suppression": true,
+  "scenes": {
+    "default_v12": {
+      "clip_id": "030c760c-ae38-49aa-9ad8-f5650a545d26",
+      "duration_seconds": 10.0,
+      "fps": 5.0,
+      "frames": 50,
+      "lane_departure_counts": {
+        "": 1,
+        "none": 49
+      },
+      "cte_bias_m": -0.798801,
+      "applied_cte_bias_m": 0.0,
+      "selected_warning_fraction": 0.0
+    },
+    "left_turn_18m": {
+      "clip_id": "c9c045a3-ebe9-4569-9ce3-a44068cf2e3b",
+      "duration_seconds": 10.0,
+      "fps": 5.0,
+      "frames": 50,
+      "lane_departure_counts": {
+        "": 1,
+        "none": 49
+      },
+      "cte_bias_m": -0.753683,
+      "applied_cte_bias_m": 0.0,
+      "selected_warning_fraction": 0.0
+    },
+    "right_turn_14m": {
+      "clip_id": "82f9f689-6efb-4eb3-af10-070b52eeca22",
+      "duration_seconds": 10.0,
+      "fps": 5.0,
+      "frames": 50,
+      "lane_departure_counts": {
+        "": 2,
+        "none": 48
+      },
+      "cte_bias_m": -0.9440365,
+      "applied_cte_bias_m": 0.0,
+      "selected_warning_fraction": 0.0
+    },
+    "left_turn_5m": {
+      "clip_id": "b7dd3c46-ca94-4ffa-a8cf-3a13350c8aba",
+      "duration_seconds": 10.0,
+      "fps": 5.0,
+      "frames": 50,
+      "lane_departure_counts": {
+        "": 3,
+        "none": 47
+      },
+      "cte_bias_m": -0.5393005,
+      "applied_cte_bias_m": 0.0,
+      "selected_warning_fraction": 0.0
+    }
+  }
+}

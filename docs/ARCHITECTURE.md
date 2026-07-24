@@ -67,9 +67,21 @@ The final output is therefore 50 frames at 5 FPS, or exactly 10 seconds.
 The exported camera geometry and VisionPilot path estimator can have a lateral zero-point offset.
 The pipeline therefore runs VisionPilot twice. The first pass measures raw CTE; the median of the
 first 10 valid path estimates becomes `fusion.cte_bias_m` in a generated temporary configuration.
-The second pass uses that configuration for both control and lane-departure state. A maximum
-absolute bias guard rejects implausible calibration results. The upstream configuration is never
-edited, and a different camera must be calibrated independently.
+The bias is applied only when it strictly reduces the estimated lane-warning fraction, then the
+second pass uses the generated configuration for both control and the CTE used to derive the
+published lane-departure state. A maximum absolute bias guard rejects implausible calibration
+results. The upstream configuration is never edited, and a different camera must be calibrated
+independently.
+
+The published lane-departure field is not a raw VisionPilot classifier. It is derived from
+calibrated CTE with a lane-aware threshold, `1.8 m` by default, which is half of a standard
+`3.6 m` lane. Earlier development used a very sensitive `0.5 m` threshold, which was useful for
+debugging but could make normal turning scenes look like false yellow lane-departure events.
+
+For presentation consistency, the renderer optionally accepts the clean shared-input video. If the
+derived CTE lane-departure state is `none`, it restores VisionPilot's fixed lane-warning HUD area
+from the clean frame before drawing the fused overlay. Real `left` or `right` derived departure
+states are not suppressed.
 
 ## Runtime Isolation
 
@@ -85,12 +97,14 @@ fusion scripts.
 
 The final camera canvas contains:
 
-- VisionPilot's original path, lane-departure state, detections, CIPO box/distance, and speed HUD.
+- VisionPilot's original path, calibrated CTE, CTE-derived lane-departure state, detections, CIPO
+  box/distance, and speed HUD.
 - Alpamayo's projected blue medoid trajectory and translucent corridor, with the remaining
   candidates drawn as thin light-blue lines.
 - The red ground-truth future trajectory, explicitly marked as evaluation-only.
 - Alpamayo Chain-of-Causation text, selected ADE, and best-of-N minADE.
 - VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
 
-The merged CSV keeps the frame ID and the active output from both systems so that the video can be
-audited without reading text pixels from the MP4.
+The merged CSV keeps the frame ID, active Alpamayo output, VisionPilot controls, calibrated CTE,
+raw CTE, path validity, and the CTE-derived lane-departure field so that the video can be audited
+without reading text pixels from the MP4.
