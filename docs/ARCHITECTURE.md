@@ -1,0 +1,85 @@
+# Fusion Architecture
+
+## Goal
+
+The project combines the observable functions of two autonomous-driving inference systems on one
+camera stream. It deliberately avoids claiming that two neural networks were retrained, that their
+weights were merged, or that the result is a new end-to-end driving policy.
+
+## Shared Input Contract
+
+The source is a 10-second segment from PhysicalAI-AV clip
+`030c760c-ae38-49aa-9ad8-f5650a545d26`:
+
+- Camera: `camera_front_wide_120fov`
+- Start: `5.1 seconds`
+- Sampling rate: `5 FPS`
+- Frames: `50`
+- Export resolution: `1280x720`
+
+`scripts/export_shared_input.py` creates four artifacts:
+
+1. `input.mp4`: the clean front-camera stream.
+2. `frame_speed.txt`: ego speed computed from centered differences of dataset ego-motion poses.
+3. `H.yaml`: VisionPilot's image-to-road homography.
+4. `shared_input_metadata.json`: timestamps, speeds, projected calibration points, and the matrix.
+
+## Geometric Alignment
+
+Alpamayo predicts future points in the ego vehicle frame. The official dataset supplies the front
+camera model, sensor extrinsics, and time-indexed ego poses. The renderer transforms each active
+prediction from its inference time into the current frame and projects it into the front image.
+
+VisionPilot expects a homography from image pixels to planar road coordinates. The exporter defines
+four road points:
+
+```text
+(6 m forward,  +1.8 m left)
+(6 m forward,  -1.8 m left)
+(30 m forward, +1.8 m left)
+(30 m forward, -1.8 m left)
+```
+
+Those points are projected through the same PhysicalAI-AV camera model. A four-point linear solve
+then produces the inverse mapping required by VisionPilot. This keeps both outputs tied to the same
+vehicle coordinate convention.
+
+## Temporal Alignment
+
+Alpamayo predictions refresh every two seconds at dataset timestamps `5.1`, `7.1`, `9.1`, `11.1`,
+and `13.1` seconds. For every rendered source frame, the newest prediction whose timestamp is not
+in the future becomes active.
+
+VisionPilot needs one frame to warm its two-frame buffer. Its 50-frame intermediate video therefore
+contains one unannotated warm-up frame followed by 49 inference frames; its CSV contains model
+frame IDs 2 through 50. The renderer maps the warm-up frame to source index 0 and the CSV rows to
+source indices 1 through 49 instead of trusting the intermediate MP4's nominal 30 FPS clock:
+
+```text
+dataset_timestamp = segment_start + source_frame_index / 5 FPS
+```
+
+The final output is therefore 50 frames at 5 FPS, or exactly 10 seconds.
+
+## Runtime Isolation
+
+Alpamayo runs in the official Python 3.12 environment with PyTorch and SDPA. VisionPilot runs as a
+C++ executable inside the CUDA 12 Docker image with ONNX Runtime 1.22.0 and cuDNN 9. Runtime
+isolation avoids incompatible Python, CUDA, compiler, and library requirements.
+
+The fusion renderer runs in the Alpamayo environment because it already contains NumPy, SciPy,
+MediaPy, Pillow, PyTorch, and the PhysicalAI-AV camera interfaces. OpenCV is not required by the
+fusion scripts.
+
+## Rendered Layers
+
+The final camera canvas contains:
+
+- VisionPilot's original path, lane-departure state, detections, CIPO box/distance, and speed HUD.
+- Alpamayo's projected blue center trajectory and translucent corridor.
+- The red ground-truth future trajectory, explicitly marked as evaluation-only.
+- Alpamayo Chain-of-Causation text and minADE.
+- VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
+
+The merged CSV keeps the frame ID and the active output from both systems so that the video can be
+audited without reading text pixels from the MP4.

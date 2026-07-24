@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Render Alpamayo and VisionPilot inference on one shared camera stream."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import importlib.util
+import json
+from pathlib import Path
+
+import mediapy as media
+import numpy as np
+import torch
+from PIL import Image, ImageDraw, ImageFont
+
+
+CANVAS_WIDTH = 1280
+CANVAS_HEIGHT = 720
+VIDEO_HEIGHT = 620
+ALPAMAYO_BLUE = (30, 174, 255)
+GROUND_TRUTH_RED = (255, 70, 55)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--alpamayo-root", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--shared-metadata", type=Path, required=True)
+    parser.add_argument("--visionpilot-video", type=Path, required=True)
+    parser.add_argument("--visionpilot-csv", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    return parser.parse_args()
+
+
+def load_alpamayo_demo(alpamayo_root: Path):
+    project_backend = Path(__file__).resolve().with_name("alpamayo_backend.py")
+    demo_path = project_backend if project_backend.is_file() else alpamayo_root / "alpamayo_10s_sliding_demo.py"
+    spec = importlib.util.spec_from_file_location("alpamayo_fusion_demo", demo_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot import Alpamayo demo helpers from {demo_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_video(path: Path) -> list[np.ndarray]:
+    frames = np.asarray(media.read_video(str(path)))
+    if frames.ndim != 4 or len(frames) == 0:
+        raise RuntimeError(f"Video contains no decodable frames: {path}")
+    return [frame for frame in frames]
+
+
+def load_telemetry(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        raise RuntimeError(f"VisionPilot telemetry is empty: {path}")
+    return rows
+
+
+def font(size: int) -> ImageFont.ImageFont:
+    candidates = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "DejaVuSans.ttf",
+    )
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def wrap_text(draw: ImageDraw.ImageDraw, text: str, text_font, width: int, lines: int) -> list[str]:
+    words = text.split()
+    output: list[str] = []
+    current = ""
+    for word in words:
+        candidate = word if not current else f"{current} {word}"
+        if draw.textbbox((0, 0), candidate, font=text_font)[2] <= width:
+            current = candidate
+        else:
+            if current:
+                output.append(current)
+            current = word
+            if len(output) == lines:
+                break
+    if current and len(output) < lines:
+        output.append(current)
+    if len(output) == lines and len(" ".join(output).split()) < len(words):
+        output[-1] = output[-1].rstrip(".") + "..."
+    return output
+
+
+def project_result(demo, result: dict, timestamp_us: int, context: dict):
+    pred_t0 = result["pred_xyz"][0, 0, 0].numpy()
+    gt_t0 = result["gt_xyz"][0, 0].numpy()
+    left_t0, right_t0 = demo.trajectory_corridor(pred_t0)
+
+    projected = []
+    for points in (pred_t0, gt_t0, left_t0, right_t0):
+        current = demo.transform_from_prediction_frame(
+            points,
+            int(result["t0_us"]),
+            timestamp_us,
+            context,
+        )
+        projected.append(demo.project_vehicle_points(current, context))
+    return projected
+
+
+def scale_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
+    return points * np.array([width / 1280.0, height / 720.0], dtype=np.float64)
+
+
+def draw_alpamayo_overlay(
+    frame: np.ndarray,
+    projected,
+) -> np.ndarray:
+    height, width = frame.shape[:2]
+    (pred_px, pred_valid), (gt_px, gt_valid), (left_px, left_valid), (right_px, right_valid) = projected
+    pred_px = scale_points(pred_px, width, height)
+    gt_px = scale_points(gt_px, width, height)
+    left_px = scale_points(left_px, width, height)
+    right_px = scale_points(right_px, width, height)
+
+    base = Image.fromarray(frame).convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    corridor_valid = pred_valid & left_valid & right_valid
+    indices = np.flatnonzero(corridor_valid)
+    if len(indices) >= 3:
+        polygon_array = np.vstack([left_px[indices], right_px[indices[::-1]]]).round().astype(int)
+        polygon = [tuple(point) for point in polygon_array]
+        draw.polygon(polygon, fill=(*ALPAMAYO_BLUE, 65))
+        draw.line([tuple(point) for point in left_px[indices].round().astype(int)], fill=(*ALPAMAYO_BLUE, 230), width=3)
+        draw.line([tuple(point) for point in right_px[indices].round().astype(int)], fill=(*ALPAMAYO_BLUE, 230), width=3)
+
+    pred_line = pred_px[pred_valid].round().astype(int)
+    gt_line = gt_px[gt_valid].round().astype(int)
+    if len(pred_line) >= 2:
+        draw.line([tuple(point) for point in pred_line], fill=(*ALPAMAYO_BLUE, 255), width=7)
+        for point in pred_line[::8]:
+            x, y = int(point[0]), int(point[1])
+            draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill=(245, 250, 255, 255))
+    if len(gt_line) >= 2:
+        draw.line([tuple(point) for point in gt_line], fill=(*GROUND_TRUTH_RED, 240), width=4)
+    return np.asarray(Image.alpha_composite(base, overlay).convert("RGB"))
+
+
+def draw_header(frame: np.ndarray) -> np.ndarray:
+    base = Image.fromarray(frame).convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rounded_rectangle((14, 14, 532, 120), radius=7, fill=(0, 0, 0, 180))
+    draw.text((30, 26), "ALPAMAYO + VISIONPILOT FUSION", font=font(21), fill=(255, 255, 255, 255))
+    draw.line((30, 70, 72, 70), fill=(*ALPAMAYO_BLUE, 255), width=6)
+    draw.text((84, 59), "Alpamayo future trajectory", font=font(16), fill=(255, 255, 255, 255))
+    draw.line((30, 98, 72, 98), fill=(*GROUND_TRUTH_RED, 255), width=4)
+    draw.text((84, 87), "Ground truth (evaluation only)", font=font(16), fill=(255, 255, 255, 255))
+    return np.asarray(Image.alpha_composite(base, overlay).convert("RGB"))
+
+
+def telemetry_value(row: dict[str, str], key: str, default: float = 0.0) -> float:
+    try:
+        return float(row.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def build_canvas(
+    frame: np.ndarray,
+    result: dict,
+    telemetry: dict[str, str] | None,
+    relative_seconds: float,
+) -> np.ndarray:
+    visual = np.asarray(
+        Image.fromarray(frame).resize((CANVAS_WIDTH, VIDEO_HEIGHT), Image.Resampling.LANCZOS)
+    )
+    visual = draw_header(visual)
+    canvas = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), (10, 13, 17))
+    canvas.paste(Image.fromarray(visual), (0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    small = font(15)
+    body = font(18)
+    label = font(15)
+    draw.rectangle((0, VIDEO_HEIGHT, CANVAS_WIDTH, CANVAS_HEIGHT), fill=(10, 13, 17))
+    draw.text((22, VIDEO_HEIGHT + 10), "ALPAMAYO CHAIN-OF-CAUSATION", font=label, fill=(95, 202, 255))
+    coc = str(result["cot"])
+    for index, line in enumerate(wrap_text(draw, coc, body, 760, 2)):
+        draw.text((22, VIDEO_HEIGHT + 34 + index * 23), line, font=body, fill=(245, 247, 250))
+
+    if telemetry is None:
+        metrics = [
+            "VISIONPILOT  two-frame buffer warm-up",
+            "detections and controls begin on source frame 1",
+            f"ALPAMAYO  minADE {float(result['min_ade_m']):.3f} m | video t={relative_seconds:.1f}s",
+        ]
+    else:
+        cipo = telemetry_value(telemetry, "cipo_distance_m", -1.0)
+        cipo_text = f"{cipo:.1f} m" if telemetry.get("has_cipo") == "1" and cipo >= 0 else "none"
+        speed = telemetry_value(telemetry, "ego_speed_ms")
+        steering = telemetry_value(telemetry, "steering_rad")
+        acceleration = telemetry_value(telemetry, "acceleration_ms2")
+        latency = telemetry_value(telemetry, "parallel_wall_ms")
+        metrics = [
+            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text}",
+            f"steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2 | {latency:.1f} ms",
+            f"ALPAMAYO  minADE {float(result['min_ade_m']):.3f} m | video t={relative_seconds:.1f}s",
+        ]
+    for index, line in enumerate(metrics):
+        draw.text((825, VIDEO_HEIGHT + 9 + index * 26), line, font=small, fill=(225, 230, 236))
+    return np.asarray(canvas)
+
+
+def main() -> int:
+    args = parse_args()
+    output_dir = args.output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    shared = json.loads(args.shared_metadata.read_text(encoding="utf-8"))
+    demo = load_alpamayo_demo(args.alpamayo_root.expanduser().resolve())
+    cache = torch.load(args.cache, map_location="cpu", weights_only=False)
+    results = sorted(cache["results"], key=lambda item: int(item["t0_us"]))
+    if not results:
+        raise RuntimeError("Alpamayo cache contains no inference windows")
+
+    vision_frames = load_video(args.visionpilot_video)
+    telemetry_rows = load_telemetry(args.visionpilot_csv)
+    expected_fps = float(shared["fps"])
+    if len(telemetry_rows) != len(vision_frames) - 1:
+        raise RuntimeError(
+            f"Expected one warm-up frame plus telemetry for every remaining frame; "
+            f"video={len(vision_frames)}, telemetry={len(telemetry_rows)}"
+        )
+
+    context = demo.load_projection_context()
+    start_us = int(round(float(shared["start_seconds"]) * 1_000_000))
+    step_us = int(round(1_000_000 / expected_fps))
+    fused_frames = []
+    merged_rows = []
+
+    for index, frame in enumerate(vision_frames):
+        source_frame_id = index
+        telemetry = None if index == 0 else telemetry_rows[index - 1]
+        timestamp_us = start_us + source_frame_id * step_us
+        active = max(
+            (item for item in results if int(item["t0_us"]) <= timestamp_us),
+            key=lambda item: int(item["t0_us"]),
+            default=results[0],
+        )
+        projected = project_result(demo, active, timestamp_us, context)
+        overlaid = draw_alpamayo_overlay(frame, projected)
+        relative_seconds = source_frame_id / expected_fps
+        fused_frames.append(build_canvas(overlaid, active, telemetry, relative_seconds))
+        merged_rows.append(
+            {
+                "output_frame": index,
+                "source_frame_id": source_frame_id,
+                "visionpilot_model_frame_id": telemetry.get("frame_id", "") if telemetry else "",
+                "relative_seconds": f"{relative_seconds:.3f}",
+                "alpamayo_t0_seconds": f"{int(active['t0_us']) / 1_000_000:.3f}",
+                "alpamayo_minade_m": f"{float(active['min_ade_m']):.6f}",
+                "alpamayo_coc": str(active["cot"]),
+                "visionpilot_speed_mps": telemetry.get("ego_speed_ms", "") if telemetry else "",
+                "visionpilot_cipo_distance_m": telemetry.get("cipo_distance_m", "") if telemetry else "",
+                "visionpilot_steering_rad": telemetry.get("steering_rad", "") if telemetry else "",
+                "visionpilot_acceleration_mps2": telemetry.get("acceleration_ms2", "") if telemetry else "",
+                "visionpilot_latency_ms": telemetry.get("parallel_wall_ms", "") if telemetry else "",
+            }
+        )
+
+    output_video = output_dir / "alpamayo_visionpilot_fusion.mp4"
+    media.write_video(str(output_video), np.stack(fused_frames), fps=expected_fps)
+    poster_index = min(len(fused_frames) - 1, max(0, int(round(expected_fps * 4))))
+    poster_path = output_dir / "alpamayo_visionpilot_fusion_poster.jpg"
+    Image.fromarray(fused_frames[poster_index]).save(poster_path, quality=95)
+
+    merged_csv = output_dir / "fusion_telemetry.csv"
+    with merged_csv.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(merged_rows[0]))
+        writer.writeheader()
+        writer.writerows(merged_rows)
+
+    metadata = {
+        "title": "Alpamayo 1.5 + VisionPilot functional fusion",
+        "fusion_type": "shared-input, time-aligned inference and visualization fusion",
+        "not_model_weight_fusion": True,
+        "clip_id": shared["clip_id"],
+        "shared_camera": shared["camera"],
+        "resolution": [CANVAS_WIDTH, CANVAS_HEIGHT],
+        "fps": expected_fps,
+        "frames": len(fused_frames),
+        "duration_seconds": len(fused_frames) / expected_fps,
+        "source_frame_ids": [int(row["source_frame_id"]) for row in merged_rows],
+        "visionpilot_warmup_frames": 1,
+        "alpamayo_windows": len(results),
+        "outputs": {
+            "video": output_video.name,
+            "poster": poster_path.name,
+            "telemetry": merged_csv.name,
+        },
+    }
+    metadata_path = output_dir / "fusion_metadata.json"
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    print(f"Fusion video:     {output_video}")
+    print(f"Fusion poster:    {poster_path}")
+    print(f"Merged telemetry: {merged_csv}")
+    print(f"Frames: {len(fused_frames)}, FPS: {expected_fps}, duration: {metadata['duration_seconds']:.2f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
