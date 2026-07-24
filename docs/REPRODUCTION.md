@@ -178,6 +178,17 @@ generated is normal before the first run.
 
 ## 9. Run The Shared-Input Fusion
 
+The recommended entry point is the code-level Python runner:
+
+```bash
+cd "$HOME/Alpamayo-VisionPilot-Fusion"
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+"$HOME/alpamayo1.5/a1_5_venv/bin/python" scripts/run_code_fusion.py \
+  2>&1 | tee outputs/fusion_run.log
+```
+
+The legacy command below is kept for convenience and calls the same Python runner internally:
+
 ```bash
 cd "$HOME/Alpamayo-VisionPilot-Fusion"
 HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" scripts/run_fusion.sh \
@@ -226,7 +237,7 @@ The script performs six actual stages:
 
 No side-by-side source videos are used.
 
-For the v1.2 multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
+For the v2.0 multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
 been generated:
 
 ```bash
@@ -309,7 +320,7 @@ grep '\[OnnxEngine\] provider=cuda' \
 cat outputs/final/cte_calibration_report.json
 ```
 
-For v1.2, the default demo report should show `warning_threshold_m` as `1.8` and
+For v2.0, the default demo report should show `warning_threshold_m` as `1.8` and
 `selected_warning_fraction` as `0.0`.
 
 Run the environment checker again. It now validates the final MP4 too:

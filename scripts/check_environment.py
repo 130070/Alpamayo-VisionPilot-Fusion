@@ -103,9 +103,12 @@ def main() -> int:
     required_project_files = (
         "scripts/alpamayo_backend.py",
         "scripts/export_shared_input.py",
+        "scripts/run_code_fusion.py",
         "scripts/run_visionpilot_backend.sh",
         "scripts/render_fusion.py",
         "scripts/run_fusion.sh",
+        "fusion_core/__init__.py",
+        "fusion_core/runner.py",
         "docker/visionpilot-cuda12.Dockerfile",
     )
     for relative in required_project_files:

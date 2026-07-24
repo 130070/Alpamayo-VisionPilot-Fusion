@@ -6,6 +6,27 @@ The project combines the observable functions of two autonomous-driving inferenc
 camera stream. It deliberately avoids claiming that two neural networks were retrained, that their
 weights were merged, or that the result is a new end-to-end driving policy.
 
+Since `v2.0.0`, the project uses a code-level fusion controller in `fusion_core`. The controller
+owns the shared-input contract, invokes the Alpamayo and VisionPilot backend adapters, calibrates
+VisionPilot CTE, and renders the aligned result. The integration is therefore no longer just a
+shell-script sequence or a video post-processing trick.
+
+The boundary is still intentional: Alpamayo remains in its Python/PyTorch runtime and VisionPilot
+remains in its C++/ONNX Runtime CUDA runtime. Rewriting VisionPilot's C++ model stack as Python, or
+retraining either network, would be a different research project. Here, the code-level fusion is
+the orchestration, data contract, calibration, temporal alignment, and common rendering layer.
+
+```text
+scripts/run_code_fusion.py
+`-- fusion_core.FusionRunner
+    |-- Shared input export from PhysicalAI-AV
+    |-- Alpamayo cache validation and trajectory projection
+    |-- VisionPilot uncalibrated CUDA backend pass
+    |-- VisionPilot CTE calibration
+    |-- VisionPilot calibrated CUDA backend pass
+    `-- Fusion renderer and merged telemetry writer
+```
+
 ## Shared Input Contract
 
 The source is a 10-second segment from PhysicalAI-AV clip

@@ -1,8 +1,14 @@
-# Alpamayo + VisionPilot Shared-Input Fusion v1.2
+# Alpamayo + VisionPilot Code-Level Fusion v2.0
 
 This project runs NVIDIA Alpamayo 1.5 and Autoware Foundation VisionPilot on the same
 PhysicalAI-AV front-camera frames, aligns both backends to one vehicle coordinate system and one
 timeline, and renders their outputs into a single video.
+
+Starting with `v2.0.0`, the fusion is orchestrated by a unified Python package,
+`fusion_core`, rather than by a shell-only sequence. Alpamayo and VisionPilot still keep their
+native runtimes, because Alpamayo is Python/PyTorch and VisionPilot is C++/ONNX Runtime CUDA, but
+their execution is now bound through one code-level fusion controller with explicit shared-input,
+calibration, backend, and rendering stages.
 
 <video src="assets/videos/alpamayo_visionpilot_fusion_v12_2x2.mp4" controls poster="assets/images/alpamayo_visionpilot_fusion_v12_2x2_poster.jpg"></video>
 
@@ -24,9 +30,10 @@ PhysicalAI Autonomous Vehicles dataset. It is not a side-by-side edit of unrelat
 | VisionPilot | AutoDrive path, AutoSteer lane geometry, calibrated CTE, CTE-derived lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
 | Fusion layer | Shared video extraction, real ego-speed sampling, camera-derived homography, frame-ID synchronization, coordinate projection, overlay composition, and merged CSV telemetry |
 
-This is **functional inference fusion**, not neural-weight fusion. The two pretrained backends stay
-in their supported runtimes, but they consume the same camera frames and their outputs are combined
-in the same geometric and temporal reference frame.
+This is **code-level functional inference fusion**, not neural-weight fusion. The two pretrained
+backends stay in their supported runtimes, but they consume the same camera frames and their
+outputs are coordinated by one Python fusion controller in the same geometric and temporal
+reference frame.
 
 ## Verified Result
 
@@ -46,7 +53,7 @@ in the same geometric and temporal reference frame.
 | Derived lane-departure state | `0.0%` warning after the lane-aware threshold; only the VisionPilot warm-up row is blank |
 | Mean measured ego speed | `7.371 m/s` |
 
-### v1.2 Multi-Scene Cover
+### v2.0 Multi-Scene Cover
 
 The current cover video combines the verified default clip with three additional turning clips:
 
@@ -69,6 +76,9 @@ The detailed verification summary is stored in
 - `v1.2.0` adds the multi-scene runner, configurable shared-input clip/segment geometry,
   cache-to-clip safety checks, merged CTE telemetry fields, a lane-aware `1.8 m`
   lane-departure threshold, and the 2x2 cover video.
+- `v2.0.0` moves the main execution flow into `fusion_core` and `scripts/run_code_fusion.py`.
+  `scripts/run_fusion.sh` remains as a compatibility wrapper, but the actual integration logic now
+  lives in Python code with typed configuration and backend stages.
 
 ## How The Pipeline Works
 
@@ -83,13 +93,27 @@ flowchart LR
     D --> H["Image-to-road homography"]
     G --> F
     H --> F
-    E --> I["4 trajectories + medoid + CoC"]
-    F --> M["Raw CTE calibration pass"]
-    M --> N["Median CTE zero-point"]
-    N --> J["Calibrated path + objects + controls"]
-    I --> K["Frame-ID and geometry alignment"]
-    J --> K
-    K --> L["One fusion MP4 + merged CSV"]
+    E --> I["Alpamayo backend adapter"]
+    F --> M["VisionPilot backend adapter"]
+    I --> K["fusion_core controller"]
+    M --> K
+    K --> N["Raw CTE calibration pass"]
+    N --> O["Calibrated VisionPilot pass"]
+    O --> J["Path + objects + controls"]
+    J --> L["One fusion MP4 + merged CSV"]
+    K --> L
+```
+
+At code level, the main control path is:
+
+```text
+scripts/run_code_fusion.py
+`-- fusion_core.FusionRunner
+    |-- export_shared_input.py
+    |-- run_visionpilot_backend.sh       # VisionPilot C++/ONNX CUDA adapter
+    |-- calibrate_visionpilot_cte.py
+    |-- run_visionpilot_backend.sh       # calibrated pass
+    `-- render_fusion.py                 # Alpamayo projection + merged telemetry
 ```
 
 The homography is generated from the dataset camera model. Four vehicle-frame road points at
@@ -112,6 +136,13 @@ python "$HOME/Alpamayo-VisionPilot-Fusion/scripts/alpamayo_backend.py"
 cd "$HOME/Alpamayo-VisionPilot-Fusion"
 python3 scripts/check_environment.py
 HF_ENDPOINT=https://hf-mirror.com scripts/run_fusion.sh
+```
+
+`scripts/run_fusion.sh` is now a compatibility wrapper. The code-level entry point is:
+
+```bash
+HF_ENDPOINT=https://hf-mirror.com \
+"$HOME/alpamayo1.5/a1_5_venv/bin/python" scripts/run_code_fusion.py
 ```
 
 By default, `scripts/run_fusion.sh` reproduces the verified baseline segment:
@@ -197,10 +228,14 @@ build, the shared-input fusion run, verification, and Windows download commands.
     |-- alpamayo_multiscene.py
     |-- check_environment.py
     |-- export_shared_input.py
+    |-- run_code_fusion.py
     |-- render_fusion.py
     |-- run_fusion.sh
     |-- run_visionpilot_backend.sh
     `-- setup_visionpilot_a100.sh
+|-- fusion_core
+|   |-- __init__.py
+|   `-- runner.py
 ```
 
 ## Important Runtime Detail

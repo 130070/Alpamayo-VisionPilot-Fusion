@@ -1,5 +1,5 @@
 {
-  "version": "v1.2.0",
+  "version": "v2.0.0",
   "lane_departure_threshold_m": 1.8,
   "stale_lane_warning_hud_suppression": true,
   "scenes": {
@@ -12,7 +12,7 @@
         "": 1,
         "none": 49
       },
-      "cte_bias_m": -0.798801,
+      "cte_bias_m": -0.788691,
       "applied_cte_bias_m": 0.0,
       "selected_warning_fraction": 0.0
     },
