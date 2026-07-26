@@ -1,8 +1,8 @@
 # Complete Reproduction Guide
 
 This guide starts with a clean Ubuntu A100 server and ends with one MP4 whose steering and
-acceleration were computed from Alpamayo and VisionPilot together at VisionPilot's native C++
-planning boundary.
+acceleration were computed from Alpamayo and VisionPilot together through the learned v4 gate at
+VisionPilot's native C++ planning boundary.
 
 ## 1. Required Hardware And Accounts
 
@@ -53,7 +53,7 @@ The directories must remain separate:
 
 ```text
 ~/alpamayo1.5/                    official Python model runtime
-~/vision_pilot/                   pinned C++/ONNX runtime, patched during the v3 build
+~/vision_pilot/                   pinned C++/ONNX runtime, patched during the v4 build
 ~/Alpamayo-VisionPilot-Fusion/    native patch, guidance bridge, runner, rendering, and docs
 ```
 
@@ -157,11 +157,12 @@ scripts/setup_visionpilot_a100.sh
 The setup script validates the source commit, applies
 `native/visionpilot/visionpilot-native-fusion.patch`, validates all six ONNX models and the runtime
 archive SHA-256, then builds and tests GPU access. It does not commit changes to the standalone
-VisionPilot repository; rerunning the setup script reverses the known patch, verifies the pinned
-tree, and reapplies it. Expected image tag:
+VisionPilot repository; rerunning the setup script reverses either the historical v3 patch or the
+current v4 patch, verifies the pinned tree, and reapplies v4. Expected image and OCI version label:
 
 ```text
 visionpilot:gpu
+v4-neural-fusion-onnxruntime-1.22.0-cuda12
 ```
 
 The expected ONNX Runtime archive SHA-256 is:
@@ -207,6 +208,7 @@ FUSION_START_SECONDS=5.1
 FUSION_LANE_DEPARTURE_THRESHOLD=1.8
 FUSION_ALPAMAYO_MAX_WEIGHT=0.35
 ALPAMAYO_CACHE=$HOME/alpamayo1.5/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt
+NEURAL_FUSION_MODEL=$HOME/Alpamayo-VisionPilot-Fusion/models/neural_fusion_v4.json
 ```
 
 To fuse a different clip or turning segment, generate a matching Alpamayo cache first, then run:
@@ -237,17 +239,41 @@ The script performs seven actual stages:
    calibration measures VisionPilot itself.
 4. Estimates the CTE zero point from the median raw CTE of the first 10 valid path estimates and
    applies it only when it strictly reduces the lane-warning fraction.
-5. Runs the patched VisionPilot executable with calibrated CTE and Alpamayo guidance. Native C++
-   fuses both CTE/yaw/curvature estimates before `Planner::compute_plan`; the planner produces one
-   steering and acceleration result.
-6. Independently verifies every native C++ blend equation and refuses to render if guidance has
-   zero weight, does not change a planner input, or differs from the exported fused state.
+5. Runs the patched VisionPilot executable with calibrated CTE, Alpamayo guidance and the v4 model.
+   Native C++ evaluates the `12-16-3` gate, independently fuses both CTE/yaw/curvature estimates
+   before `Planner::compute_plan`, and produces one steering and acceleration result.
+6. Independently recomputes the neural forward pass and every native C++ blend equation. It refuses
+   to render if guidance has zero weight, does not change a planner input, or differs from the
+   exported fused state.
 7. Projects the selected trajectory for presentation, merges auditable telemetry, and restores
    VisionPilot's fixed warning-HUD area from the clean shared-input frame whenever the
    derived CTE lane-departure state is `none`, so stale internal yellow warning graphics do not
    contradict the exported telemetry.
 
-No side-by-side source videos are used.
+No side-by-side source videos are used inside an individual panel.
+
+### Optional: retrain the v4 gate
+
+The checked-in `models/neural_fusion_v4.json` is sufficient for reproduction. To retrain it, first
+finish all four scene runs listed below. Then run the leave-one-scene-out command:
+
+```bash
+cd "$HOME/Alpamayo-VisionPilot-Fusion"
+"$HOME/alpamayo1.5/a1_5_venv/bin/python" scripts/train_neural_fusion.py \
+  --scene baseline="$HOME/alpamayo1.5/outputs/alpamayo_fusion_v11/alpamayo_fusion_v11_results.pt,outputs/work/shared_input/shared_input_metadata.json,outputs/work/visionpilot/calibrated.csv" \
+  --scene left_turn_18m="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/left_turn_18m/left_turn_18m_results.pt,outputs/multiscene/left_turn_18m/work/shared_input/shared_input_metadata.json,outputs/multiscene/left_turn_18m/work/visionpilot/calibrated.csv" \
+  --scene left_turn_5m="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/left_turn_5m/left_turn_5m_results.pt,outputs/multiscene/left_turn_5m/work/shared_input/shared_input_metadata.json,outputs/multiscene/left_turn_5m/work/visionpilot/calibrated.csv" \
+  --scene right_turn_14m="$HOME/alpamayo1.5/outputs/alpamayo_fusion_multiscene_v12/right_turn_14m/right_turn_14m_results.pt,outputs/multiscene/right_turn_14m/work/shared_input/shared_input_metadata.json,outputs/multiscene/right_turn_14m/work/visionpilot/calibrated.csv" \
+  --holdout baseline \
+  --output-model models/neural_fusion_v4.json \
+  --output-report assets/metadata/neural_fusion_v4_training_report.json \
+  --output-dataset assets/metadata/neural_fusion_v4_training_dataset.csv
+```
+
+Expected split: 147 training rows and 49 baseline holdout rows. The seed is fixed to `17`. Small
+floating-point differences are possible when VisionPilot inference is regenerated. The
+training script fails unless v4 beats both v3 fixed fusion and VisionPilot-only on the holdout. It
+does not require or claim that v4 beats Alpamayo-only.
 
 For the multi-scene cover, run the three extra clips after the multi-scene Alpamayo cache has
 been generated:
@@ -281,24 +307,15 @@ HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
 scripts/run_fusion.sh
 ```
 
-Then build the 2x2 cover video:
+After the three reusable scene inputs exist, run v4 neural inference and build the 2x2 cover:
 
 ```bash
-mkdir -p outputs/fusion_v12_2x2
-ffmpeg -y \
-  -i outputs/final/alpamayo_visionpilot_fusion.mp4 \
-  -i outputs/multiscene/left_turn_18m/final/alpamayo_visionpilot_fusion.mp4 \
-  -i outputs/multiscene/right_turn_14m/final/alpamayo_visionpilot_fusion.mp4 \
-  -i outputs/multiscene/left_turn_5m/final/alpamayo_visionpilot_fusion.mp4 \
-  -filter_complex "[0:v]scale=640:360[v0];[1:v]scale=640:360[v1];[2:v]scale=640:360[v2];[3:v]scale=640:360[v3];[v0][v1][v2][v3]xstack=inputs=4:layout=0_0|640_0|0_360|640_360[v]" \
-  -map "[v]" -c:v libx264 -pix_fmt yuv420p -r 5 \
-  outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4
-
-ffmpeg -y -ss 4 \
-  -i outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4 \
-  -frames:v 1 \
-  outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2_poster.jpg
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/run_neural_multiscene_v4.sh
 ```
+
+The script audits each scene and writes the cover to
+`outputs/neural_fusion_v4/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4`.
 
 ## 10. Verify The Final Media
 
@@ -332,14 +349,15 @@ grep '\[OnnxEngine\] provider=cuda' \
 cat outputs/final/cte_calibration_report.json
 ```
 
-For v3.0, the default demo report should show `warning_threshold_m` as `1.8` and
+For v4.0, the default demo report should show `warning_threshold_m` as `1.8` and
 `selected_warning_fraction` as `0.0`.
 
 Confirm that native planning fusion was loaded and exported:
 
 ```bash
-grep '\[NativeFusion\] Loaded' outputs/work/visionpilot/calibrated.log
-head -1 outputs/work/visionpilot/calibrated.csv | grep 'alpamayo_weight'
+grep '\[NeuralFusion\] Loaded 12-16-3 gate' outputs/work/visionpilot/calibrated.log
+grep 'mode=neural' outputs/work/visionpilot/calibrated.log
+head -1 outputs/work/visionpilot/calibrated.csv | grep 'alpamayo_cte_weight'
 head -3 outputs/final/fusion_telemetry.csv
 cat outputs/final/native_fusion_verification.json
 ```
@@ -347,7 +365,9 @@ cat outputs/final/native_fusion_verification.json
 `fused_planner_cte_m` is the final fused planner CTE. The legacy-compatible
 `visionpilot_cte_m` column contains the same value.
 `visionpilot_pre_fusion_cte_m`, `native_fusion_alpamayo_cte_m`,
-`native_fusion_alpamayo_confidence`, and `native_fusion_alpamayo_weight` expose how it was formed.
+`native_fusion_alpamayo_confidence`, `native_fusion_alpamayo_cte_weight`,
+`native_fusion_alpamayo_yaw_weight`, and `native_fusion_alpamayo_curvature_weight` expose how it
+was formed.
 
 Run the environment checker again. It now validates the final MP4 too:
 
@@ -364,10 +384,28 @@ scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/alpama
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_telemetry.csv .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_metadata.json .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/cte_calibration_report.json .
-scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/fusion_v12_2x2/alpamayo_visionpilot_fusion_v12_2x2.mp4 .
+scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/neural_fusion_v4/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4 .
 ```
 
 ## Troubleshooting
+
+### `VisionPilot did not load the learned neural fusion model`
+
+Run `scripts/setup_visionpilot_a100.sh --skip-download` again and confirm that
+`python3 scripts/check_environment.py` reports the v4 image label. Do not reuse a v3 Docker image
+with the v4 model JSON.
+
+### `C++ neural weight mismatch`
+
+Keep `models/neural_fusion_v4.json`, the native patch and `verify_native_fusion.py` from the same
+Git tag. The verifier deliberately fails if the model feature order or C++ forward pass changes.
+When `path_valid=0`, all three weights should be `1.0` because the safety fallback uses Alpamayo.
+
+### Rendering cannot reach Hugging Face
+
+Set `HF_ENDPOINT=https://hf-mirror.com` and rerun. The native CSV/MP4 can be reused with
+`REUSE_NATIVE_OUTPUTS=1 scripts/run_neural_multiscene_v4.sh`; the script still reruns verification
+before accepting reused files.
 
 ### `401`, `403`, or gated-repository errors
 

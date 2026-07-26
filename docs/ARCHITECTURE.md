@@ -7,15 +7,16 @@ outputs before control planning. It deliberately avoids claiming that the neural
 merged or jointly retrained.
 
 Since `v3.0.0`, the project patches the pinned VisionPilot C++ application with an
-`AlpamayoGuidanceFusion` module. `fusion_core` still owns the shared-input contract and backend
-execution, but Alpamayo CTE, yaw, curvature, and confidence now enter VisionPilot before
-`Planner::compute_plan`. Steering and acceleration are calculated once from the fused lateral
-state. Rendering happens afterward.
+`AlpamayoGuidanceFusion` module. In `v4.0.0`, that module also evaluates a learned mixture-of-experts
+gate. `fusion_core` owns the shared-input contract and backend execution; Alpamayo and VisionPilot
+intermediate estimates enter the gate before `Planner::compute_plan`. Steering and acceleration
+are calculated once from the fused lateral state. Rendering happens afterward.
 
 The runtime boundary remains intentional: Alpamayo stays in Python/PyTorch and VisionPilot stays in
 C++/ONNX Runtime CUDA. The cross-runtime contract is a strict frame-indexed CSV generated from the
 selected Alpamayo trajectory. It does not use ground-truth future trajectory or dataset egomotion.
-This is planning-level inference fusion, not a new jointly trained end-to-end model.
+This is learned feature-level and planning-level inference fusion, not parameter concatenation or
+a jointly trained end-to-end foundation model.
 
 ```text
 scripts/run_code_fusion.py
@@ -24,8 +25,8 @@ scripts/run_code_fusion.py
     |-- Ground-truth-free Alpamayo per-frame guidance export
     |-- VisionPilot uncalibrated CUDA backend pass
     |-- VisionPilot CTE calibration
-    |-- VisionPilot native C++ planning-fusion pass
-    |-- Per-frame native-fusion equation verification
+    |-- VisionPilot native C++ neural-gate planning pass
+    |-- Per-frame gate-forward and fusion-equation verification
     `-- Fusion renderer and merged telemetry writer
 ```
 
@@ -36,16 +37,39 @@ translates and rotates the remaining points into the predicted current ego frame
 `y = a*x^2 + b*x + c`, and derives CTE, yaw, and curvature. Confidence is based on valid path
 support, remaining horizon, candidate-trajectory agreement, and prediction age.
 
-VisionPilot derives the same three physical quantities from AutoSteer and AutoDrive. The C++ module
-computes a confidence ratio and caps Alpamayo at `0.35` while VisionPilot has a valid path. If the
-VisionPilot path is invalid, valid Alpamayo guidance may carry the planning input. All values are
-bounded before entering the planner. The native CSV exports both source estimates, the effective
-weight, and the final fused result.
+VisionPilot derives the same three physical quantities from AutoSteer and AutoDrive. In v4, the C++
+module standardizes twelve features with the training-set statistics stored in the model JSON,
+evaluates 16 tanh hidden units and produces three sigmoid gates. The gates independently blend CTE,
+yaw and curvature. If the VisionPilot path is invalid, valid Alpamayo guidance carries the planning
+input with weights of one. Without a model file, the v3 confidence ratio and `0.35` cap remain
+available for exact backward reproduction.
 
-Before rendering, the runner independently recomputes all three weighted equations from the CSV.
+Before rendering, the runner independently recomputes the neural forward pass and all three
+weighted equations from the CSV.
 It refuses to produce a final result unless every valid guidance row has positive weight, at least
 one planner input changed, all controls are finite, and CTE, yaw, and curvature match the native
 fusion equation within the documented tolerance.
+
+## Learned Gate Contract
+
+The runtime feature vector is ordered and versioned:
+
+1. VisionPilot CTE, yaw and curvature.
+2. Alpamayo CTE, yaw and curvature.
+3. Alpamayo confidence and `log1p` trajectory spread.
+4. VisionPilot path confidence and ego speed.
+5. Alpamayo prediction age and absolute curvature disagreement.
+
+The model is trained offline on 147 frames from three complete turning scenes. The 49-frame
+baseline scene is never sampled during fitting or model selection. Ground-truth guidance provides
+the supervised target only inside `train_neural_fusion.py`; the exported JSON contains no ground
+truth and runtime code never opens it. The strict holdout normalized RMSE is `0.152760`, compared
+with `0.333522` for v3 fixed fusion and `0.509259` for VisionPilot-only. Alpamayo-only is better at
+`0.033171`; this limitation is reported rather than hidden.
+
+The JSON tensor shapes and feature-name order are validated before C++ enables neural mode. Invalid
+or incompatible models fail fast. Python verification then recomputes every C++ weight with a
+maximum allowed residual of `5e-5`.
 
 ## Shared Input Contract
 
@@ -147,6 +171,6 @@ The final camera canvas contains:
 - VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
 
 The merged CSV keeps the frame ID, active Alpamayo output, pre-fusion VisionPilot estimate,
-Alpamayo native guidance, confidence, effective weight, final fused CTE, controls, path validity,
+Alpamayo native guidance, confidence, three learned weights, final fused CTE, controls, path validity,
 and CTE-derived lane-departure field. The planning calculation can therefore be audited without
 reading text pixels from the MP4.

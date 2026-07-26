@@ -64,6 +64,18 @@ def parse_args() -> argparse.Namespace:
         default=env_float("FUSION_ALPAMAYO_MAX_WEIGHT", 0.35),
         help="Maximum Alpamayo contribution when VisionPilot has a valid lane path (0..1).",
     )
+    fusion_mode = parser.add_mutually_exclusive_group()
+    fusion_mode.add_argument(
+        "--neural-fusion-model",
+        type=Path,
+        default=PROJECT_ROOT / "models/neural_fusion_v4.json",
+        help="Learned gate JSON (default: models/neural_fusion_v4.json).",
+    )
+    fusion_mode.add_argument(
+        "--no-neural-fusion",
+        action="store_true",
+        help="Disable the learned gate and reproduce the v3 confidence-fusion path.",
+    )
     parser.add_argument("--hf-endpoint", default=os.environ.get("HF_ENDPOINT", "https://hf-mirror.com"))
     return parser.parse_args()
 
@@ -84,6 +96,11 @@ def main() -> int:
         lane_width=args.lane_width,
         lane_departure_threshold=args.lane_departure_threshold,
         alpamayo_max_weight=args.alpamayo_max_weight,
+        neural_fusion_model=(
+            None
+            if args.no_neural_fusion
+            else args.neural_fusion_model.expanduser().resolve()
+        ),
         hf_endpoint=args.hf_endpoint,
     )
     FusionRunner(config).run()

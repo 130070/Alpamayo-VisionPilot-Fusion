@@ -7,6 +7,7 @@ OUTPUT_PREFIX=""
 VISIONPILOT_CONFIG=""
 ALPAMAYO_GUIDANCE=""
 ALPAMAYO_MAX_WEIGHT="0.35"
+NEURAL_FUSION_MODEL=""
 
 usage() {
     cat <<'EOF'
@@ -15,7 +16,7 @@ Run VisionPilot on the exact PhysicalAI-AV front-camera stream exported for fusi
 Usage:
   run_visionpilot_backend.sh --dataset DIR --output-prefix PATH [--visionpilot-root DIR]
                              [--config FILE] [--alpamayo-guidance FILE]
-                             [--alpamayo-max-weight FLOAT]
+                             [--alpamayo-max-weight FLOAT] [--neural-fusion-model FILE]
 EOF
 }
 
@@ -43,6 +44,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --alpamayo-max-weight)
             ALPAMAYO_MAX_WEIGHT="$2"
+            shift 2
+            ;;
+        --neural-fusion-model)
+            NEURAL_FUSION_MODEL="$2"
             shift 2
             ;;
         -h|--help)
@@ -77,15 +82,22 @@ if [ -n "$VISIONPILOT_CONFIG" ]; then
 else
     VISIONPILOT_CONFIG="$config_dir/vision_pilot.conf"
 fi
+if [ -n "$NEURAL_FUSION_MODEL" ]; then
+    NEURAL_FUSION_MODEL="$(realpath -m "$NEURAL_FUSION_MODEL")"
+    [ -s "$NEURAL_FUSION_MODEL" ] || {
+        echo "error: neural fusion model is missing: $NEURAL_FUSION_MODEL" >&2
+        exit 1
+    }
+    [ -n "$ALPAMAYO_GUIDANCE" ] || {
+        echo "error: --neural-fusion-model requires --alpamayo-guidance" >&2
+        exit 1
+    }
+fi
 [ -s "$VISIONPILOT_CONFIG" ] || { echo "error: VisionPilot config is missing: $VISIONPILOT_CONFIG" >&2; exit 1; }
 if [ -n "$ALPAMAYO_GUIDANCE" ]; then
     ALPAMAYO_GUIDANCE="$(realpath -m "$ALPAMAYO_GUIDANCE")"
     [ -s "$ALPAMAYO_GUIDANCE" ] || {
         echo "error: Alpamayo guidance is missing: $ALPAMAYO_GUIDANCE" >&2
-        exit 1
-    }
-    [ "$(dirname "$ALPAMAYO_GUIDANCE")" = "$DATASET" ] || {
-        echo "error: Alpamayo guidance must be inside the shared dataset directory" >&2
         exit 1
     }
 fi
@@ -110,15 +122,28 @@ docker_env=(
     -e VISIONPILOT_OUTPUT_VIDEO="/output/$(basename "$output_video")"
     -e VISIONPILOT_OUTPUT_CSV="/output/$(basename "$output_csv")"
 )
+docker_mounts=()
 if [ -n "$ALPAMAYO_GUIDANCE" ]; then
     docker_env+=(
-        -e VISIONPILOT_ALPAMAYO_GUIDANCE="/data/$(basename "$ALPAMAYO_GUIDANCE")"
+        -e VISIONPILOT_ALPAMAYO_GUIDANCE=/fusion/alpamayo_guidance.csv
         -e VISIONPILOT_ALPAMAYO_MAX_WEIGHT="$ALPAMAYO_MAX_WEIGHT"
+    )
+    docker_mounts+=(
+        -v "$ALPAMAYO_GUIDANCE:/fusion/alpamayo_guidance.csv:ro"
+    )
+fi
+if [ -n "$NEURAL_FUSION_MODEL" ]; then
+    docker_env+=(
+        -e VISIONPILOT_NEURAL_FUSION_MODEL=/fusion/neural_fusion_model.json
+    )
+    docker_mounts+=(
+        -v "$NEURAL_FUSION_MODEL:/fusion/neural_fusion_model.json:ro"
     )
 fi
 
 "${DOCKER[@]}" run --rm --gpus all \
     "${docker_env[@]}" \
+    "${docker_mounts[@]}" \
     -v "$DATASET:/data:ro" \
     -v "$output_dir:/output:rw" \
     -v "$VISIONPILOT_CONFIG:/usr/share/visionpilot/config/vision_pilot.conf:ro" \
@@ -129,6 +154,16 @@ fi
 if [ "${DOCKER[0]}" = "sudo" ]; then
     sudo -n chown "$(id -u):$(id -g)" \
         "$output_video" "$output_csv" "$output_log" || true
+fi
+if [ -n "$NEURAL_FUSION_MODEL" ]; then
+    grep -q '\[NeuralFusion\] Loaded' "$output_log" || {
+        echo "error: VisionPilot did not load the learned neural fusion model" >&2
+        exit 1
+    }
+    grep -q 'alpamayo_cte_weight' "$output_csv" || {
+        echo "error: VisionPilot CSV lacks component-wise neural fusion weights" >&2
+        exit 1
+    }
 fi
 
 for output in "$output_video" "$output_csv" "$output_log"; do

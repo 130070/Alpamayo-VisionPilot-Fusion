@@ -8,6 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INTEGRATION_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DOCKERFILE_SOURCE="$INTEGRATION_ROOT/docker/visionpilot-cuda12.Dockerfile"
 NATIVE_PATCH_SOURCE="$INTEGRATION_ROOT/native/visionpilot/visionpilot-native-fusion.patch"
+V3_NATIVE_PATCH_SOURCE="$INTEGRATION_ROOT/native/visionpilot/visionpilot-native-fusion-v3.patch"
 ORT_VERSION="1.22.0"
 ORT_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-gpu-${ORT_VERSION}.tgz"
 ORT_SHA256="2a19dbfa403672ec27378c3d40a68f793ac7a6327712cd0e8240a86be2b10c55"
@@ -110,6 +111,11 @@ echo "ONNX Runtime: $ORT_VERSION official CUDA 12 package"
     echo "error: native VisionPilot fusion patch is missing: $NATIVE_PATCH_SOURCE" >&2
     exit 1
 }
+[ -s "$V3_NATIVE_PATCH_SOURCE" ] || {
+    echo "error: historical v3 native fusion patch is missing: $V3_NATIVE_PATCH_SOURCE" >&2
+    echo "It is required to migrate an existing v3 checkout without discarding user files." >&2
+    exit 1
+}
 
 if [ -e "$VISIONPILOT_ROOT" ] && [ ! -d "$VISIONPILOT_ROOT/.git" ]; then
     echo "error: target exists but is not a Git repository: $VISIONPILOT_ROOT" >&2
@@ -120,8 +126,12 @@ if [ ! -d "$VISIONPILOT_ROOT/.git" ]; then
     git clone "$VISIONPILOT_URL" "$VISIONPILOT_ROOT"
 else
     if git -C "$VISIONPILOT_ROOT" apply --reverse --check "$NATIVE_PATCH_SOURCE" >/dev/null 2>&1; then
-        echo "Removing the previously applied native fusion patch before verification."
+        echo "Removing the previously applied v4 native fusion patch before verification."
         git -C "$VISIONPILOT_ROOT" apply --reverse "$NATIVE_PATCH_SOURCE"
+    fi
+    if git -C "$VISIONPILOT_ROOT" apply --reverse --check "$V3_NATIVE_PATCH_SOURCE" >/dev/null 2>&1; then
+        echo "Removing the historical v3 native fusion patch before upgrading to v4."
+        git -C "$VISIONPILOT_ROOT" apply --reverse "$V3_NATIVE_PATCH_SOURCE"
     fi
     tracked_dirty="$(git -C "$VISIONPILOT_ROOT" status --porcelain --untracked-files=no)"
     unexpected_untracked="$(
@@ -221,7 +231,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
             --build-arg ENABLE_ROS2=OFF \
             --build-arg BUILD_JOBS=8 \
             --label "org.opencontainers.image.revision=$VISIONPILOT_REF" \
-            --label "org.opencontainers.image.version=v3-native-fusion-onnxruntime-${ORT_VERSION}-cuda12" \
+            --label "org.opencontainers.image.version=v4-neural-fusion-onnxruntime-${ORT_VERSION}-cuda12" \
             -t visionpilot:gpu \
             -f Dockerfile.cuda12 \
             ..

@@ -1,24 +1,25 @@
-# Alpamayo + VisionPilot Native Planning Fusion v3.0
+# Alpamayo + VisionPilot Learned Neural Fusion v4.0
 
 This project runs NVIDIA Alpamayo 1.5 and Autoware Foundation VisionPilot on the same
 PhysicalAI-AV front-camera frames, aligns both backends to one vehicle coordinate system and one
 timeline, and renders their outputs into a single video.
 
-Starting with `v3.0.0`, Alpamayo trajectory guidance enters VisionPilot's native C++ planning
-loop. A frame-aligned guidance adapter converts the selected Alpamayo trajectory into CTE, yaw,
-curvature, and confidence. The patched VisionPilot executable combines those values with its own
-lane estimate before calling the same `Planner` that produces steering and acceleration. The final
-video therefore visualizes a decision that was already fused inside the inference pipeline; it is
-not two completed videos placed together.
+`v4.0.0` adds a trainable mixture-of-experts gate to the native `v3.0.0` planning integration.
+Alpamayo and VisionPilot keep their original pretrained networks and supported runtimes. Their
+frame-aligned intermediate estimates feed a small third network (`12 -> 16 -> 3`, tanh/sigmoid),
+which independently selects the Alpamayo contribution for CTE, yaw and curvature. The three fused
+values enter one VisionPilot `Planner`, which produces steering and acceleration once. This is a
+code-level and learned feature-level integration, not an edit of two completed videos.
 
-<video src="assets/videos/alpamayo_visionpilot_native_fusion_v3.mp4" controls poster="assets/images/alpamayo_visionpilot_native_fusion_v3_poster.jpg"></video>
+<video src="assets/videos/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4" controls poster="assets/images/alpamayo_visionpilot_neural_fusion_v4_2x2_poster.jpg"></video>
 
-[Download the verified v3 native-fusion video](assets/videos/alpamayo_visionpilot_native_fusion_v3.mp4) | [Native-fusion proof](assets/metadata/native_fusion_verification_v3.json) | [Merged frame telemetry](assets/telemetry/fusion_telemetry_v3.csv) | [Exact reproduction guide](docs/REPRODUCTION.md)
+[Download the v4 four-scene cover](assets/videos/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4) | [Holdout video](assets/videos/alpamayo_visionpilot_neural_fusion_v4.mp4) | [Native-fusion proof](assets/metadata/native_fusion_verification_v4.json) | [Training report](assets/metadata/neural_fusion_v4_training_report.json) | [Exact reproduction guide](docs/REPRODUCTION.md)
 
 If the embedded video is not rendered by your browser, open the MP4 link directly. The poster below
-is extracted from the same verified v3 native-fusion video.
+is extracted from the same v4 four-scene cover video. The top-left panel is the scene held out of
+gate training; the remaining panels are the three training scenes.
 
-[![Alpamayo and VisionPilot native planning fusion](assets/images/alpamayo_visionpilot_native_fusion_v3_poster.jpg)](assets/videos/alpamayo_visionpilot_native_fusion_v3.mp4)
+[![Alpamayo and VisionPilot learned neural fusion](assets/images/alpamayo_visionpilot_neural_fusion_v4_2x2_poster.jpg)](assets/videos/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4)
 
 ## What Is Fused
 
@@ -29,12 +30,13 @@ PhysicalAI Autonomous Vehicles dataset. It is not a side-by-side edit of unrelat
 |---|---|
 | Alpamayo 1.5 | Four predicted future ego trajectories, online medoid selection, derived driving corridor, ground-truth trajectory for evaluation, Chain-of-Causation text, selected ADE, and best-of-4 minADE |
 | VisionPilot | AutoDrive path, AutoSteer lane geometry, calibrated CTE, CTE-derived lane-departure state, AutoSpeed detections, CIPO vehicle/distance, steering, acceleration, and inference latency |
-| Native fusion | Ground-truth-free frame guidance, confidence weighting, bounded CTE/yaw/curvature fusion inside VisionPilot C++, and one shared Planner output |
+| Learned neural gate | Twelve aligned runtime features, a 16-unit hidden layer, three independent Alpamayo weights, C++ forward inference, and one shared Planner output |
 | Presentation layer | Coordinate projection, overlay composition, merged CSV telemetry, and the final MP4 |
 
-This is **native planning-level inference fusion**, not neural-weight fusion or joint retraining.
-The pretrained backends stay in their supported runtimes, while their outputs meet before control
-planning. The online fusion path does not use ground-truth trajectory or dataset egomotion.
+This does **not** concatenate incompatible Alpamayo and VisionPilot parameter tensors, and it is not
+joint end-to-end retraining. It is a learned mixture-of-experts gate over both networks' aligned
+intermediate outputs. Ground truth is used only to train and evaluate the small gate offline; the
+online path reads neither ground truth nor future dataset egomotion.
 
 ## Verified Result
 
@@ -53,13 +55,19 @@ planning. The online fusion path does not use ground-truth trajectory or dataset
 | Derived lane-departure threshold | `1.8 m`, half of a standard `3.6 m` lane, instead of the earlier overly aggressive `0.5 m` demo threshold |
 | Derived lane-departure state | `0.0%` warning after the lane-aware threshold; only the VisionPilot warm-up row is blank |
 | Mean measured ego speed | `7.371 m/s` |
-| Native fusion proof | `49/49` inference frames use positive Alpamayo weight and change the Planner input |
-| Effective Alpamayo weight | `0.284857` to `0.35` |
-| Maximum verified blend residual | CTE `3.15e-6 m`; yaw `2.95e-7 rad`; curvature `6.30e-8 1/m` |
+| Gate architecture | `12 -> 16 tanh -> 3 sigmoid`; JSON weights evaluated directly in VisionPilot C++ |
+| Gate training split | `147` frames from three complete turning scenes; baseline scene held out (`49` frames) |
+| Holdout normalized RMSE | VisionPilot `0.509259`; Alpamayo `0.033171`; v3 fixed fusion `0.333522`; v4 learned gate `0.152760` |
+| Honest holdout conclusion | v4 improves over VisionPilot-only and v3 fixed fusion, but does not beat Alpamayo-only on this holdout |
+| Native fusion proof | `49/49` inference frames use positive weights and change the Planner input |
+| Runtime Alpamayo weights | CTE `0.745818-0.849260`; yaw `0.849954-0.850000`; curvature `0.001316-0.840354` |
+| Maximum C++/Python gate mismatch | `6.40e-6` |
+| Maximum verified blend residual | CTE `6.05e-7 m`; yaw `1.05e-7 rad`; curvature `7.47e-8 1/m` |
 
-### Preserved v1.2 Multi-Scene Demo
+### v4 Four-Scene Demo
 
-The preserved v1.2 cover video combines the verified default clip with three additional turning clips:
+The v4 cover combines the strict holdout clip with all three training clips. This is a qualitative
+visualization, not an independent four-scene benchmark:
 
 | Panel | Clip | Navigation prompt | Derived lane-departure result |
 |---|---|---|---|
@@ -68,8 +76,8 @@ The preserved v1.2 cover video combines the verified default clip with three add
 | Bottom left | `82f9f689-6efb-4eb3-af10-070b52eeca22` | `Turn right in 14m` | `48/48` valid rows are `none` |
 | Bottom right | `b7dd3c46-ca94-4ffa-a8cf-3a13350c8aba` | `Turn left in 5m` | `47/47` valid rows are `none` |
 
-The detailed verification summary is stored in
-[`assets/metadata/fusion_v12_multiscene_summary.json`](assets/metadata/fusion_v12_multiscene_summary.json).
+Every scene has a machine-readable proof under `assets/metadata/neural_v4_scenes/`. The original
+v1.2 and v3 artifacts remain in the repository and in their immutable release tags.
 
 ## Versions
 
@@ -87,6 +95,10 @@ The detailed verification summary is stored in
   trajectory is converted into frame-level guidance and fused with VisionPilot CTE, yaw, and
   curvature before `Planner::compute_plan`. The CSV preserves both inputs, confidence, effective
   weight, and final fused control telemetry.
+- `v4.0.0` trains a conservative `12-16-3` mixture-of-experts gate, runs its forward pass in the
+  patched VisionPilot C++ application, exports three independently auditable blend weights, keeps
+  the baseline scene completely out of training, and preserves v3 fixed confidence fusion as the
+  no-model fallback.
 
 ## How The Pipeline Works
 
@@ -102,10 +114,11 @@ flowchart LR
     G --> F
     H --> F
     E --> I["Alpamayo backend adapter"]
-    I --> Q["Frame guidance: CTE / yaw / curvature / confidence"]
+    I --> Q["Frame guidance + confidence + spread + age"]
     F --> M["VisionPilot C++ lane estimate"]
-    Q --> P["Native C++ guidance fusion"]
-    M --> P
+    Q --> N["12-16-3 learned neural gate"]
+    M --> N
+    N --> P["Three component-wise fused estimates"]
     P --> J["One VisionPilot Planner"]
     J --> L["One fusion MP4 + merged CSV"]
 ```
@@ -154,9 +167,16 @@ HF_ENDPOINT=https://hf-mirror.com \
 "$HOME/alpamayo1.5/a1_5_venv/bin/python" scripts/run_code_fusion.py
 ```
 
-`setup_visionpilot_a100.sh` applies the versioned native patch and builds the CUDA 12 image. The
-conservative default caps Alpamayo's contribution at `0.35` whenever VisionPilot has a valid lane
-path. Change `FUSION_ALPAMAYO_MAX_WEIGHT` only after reviewing the per-frame fusion CSV.
+`setup_visionpilot_a100.sh` safely removes either the historical v3 patch or the current v4 patch,
+applies the v4 patch and builds the CUDA 12 image. The default model caps each learned Alpamayo
+contribution at `0.85`. When no neural model is supplied, the preserved v3 confidence gate uses the
+`0.35` cap; use `scripts/run_code_fusion.py --no-neural-fusion` to select it explicitly.
+
+To reproduce the v4 four-scene cover after the baseline and v1.2 scene inputs exist:
+
+```bash
+HF_ENDPOINT=https://hf-mirror.com scripts/run_neural_multiscene_v4.sh
+```
 
 By default, `scripts/run_fusion.sh` reproduces the verified baseline segment:
 
@@ -217,20 +237,27 @@ build, the shared-input fusion run, verification, and Windows download commands.
 .
 |-- assets
 |   |-- images
+|   |   |-- alpamayo_visionpilot_neural_fusion_v4_2x2_poster.jpg
+|   |   |-- alpamayo_visionpilot_neural_fusion_v4_poster.jpg
 |   |   |-- alpamayo_visionpilot_fusion_poster.jpg
 |   |   |-- alpamayo_visionpilot_native_fusion_v3_poster.jpg
 |   |   |-- alpamayo_visionpilot_fusion_v12_2x2_poster.jpg
 |   |   `-- calibration_preview.jpg
 |   |-- metadata
+|   |   |-- neural_fusion_v4_training_report.json
+|   |   |-- native_fusion_verification_v4.json
 |   |   |-- cte_calibration_report.json
 |   |   |-- fusion_v12_multiscene_summary.json
 |   |   |-- native_fusion_verification_v3.json
 |   |   |-- fusion_metadata.json
 |   |   `-- shared_input_metadata.json
 |   |-- telemetry
+|   |   |-- fusion_telemetry_v4.csv
 |   |   |-- fusion_telemetry.csv
 |   |   `-- fusion_telemetry_v3.csv
 |   `-- videos
+|       |-- alpamayo_visionpilot_neural_fusion_v4_2x2.mp4
+|       |-- alpamayo_visionpilot_neural_fusion_v4.mp4
 |       |-- alpamayo_visionpilot_fusion.mp4
 |       |-- alpamayo_visionpilot_native_fusion_v3.mp4
 |       `-- alpamayo_visionpilot_fusion_v12_2x2.mp4
@@ -244,7 +271,10 @@ build, the shared-input fusion run, verification, and Windows download commands.
 |   `-- runner.py
 |-- native
 |   `-- visionpilot
-|       `-- visionpilot-native-fusion.patch
+|       |-- visionpilot-native-fusion.patch
+|       `-- visionpilot-native-fusion-v3.patch
+|-- models
+|   `-- neural_fusion_v4.json
 |-- scripts
     |-- alpamayo_backend.py
     |-- alpamayo_multiscene.py
@@ -255,6 +285,7 @@ build, the shared-input fusion run, verification, and Windows download commands.
     |-- render_fusion.py
     |-- run_code_fusion.py
     |-- run_fusion.sh
+    |-- run_neural_multiscene_v4.sh
     |-- run_visionpilot_backend.sh
     |-- setup_visionpilot_a100.sh
     `-- verify_native_fusion.py
@@ -281,7 +312,8 @@ different camera or mounting geometry.
 
 Only the second VisionPilot pass enables native Alpamayo guidance. The first pass deliberately
 measures VisionPilot alone. On the fused pass, the CSV columns `vp_cte_m`, `alpamayo_cte_m`,
-`alpamayo_confidence`, and `alpamayo_weight` preserve the two inputs and blend decision, while
+`alpamayo_confidence`, `alpamayo_cte_weight`, `alpamayo_yaw_weight`, and
+`alpamayo_curvature_weight` preserve the two inputs and three neural gate decisions, while
 `cte_m`, `yaw_rad`, and `curvature` are the fused values used by the shared planner; steering and
 acceleration are computed once from that state.
 
@@ -292,7 +324,10 @@ hiding real future lane-departure events.
 
 ## Limitations
 
-- The demonstration uses one dataset clip and one camera stream; it is not a benchmark.
+- The demonstration uses four clips from one dataset and one camera stream. Only one complete scene
+  is held out, so the reported experiment is evidence for this prototype, not a general benchmark.
+- The v4 gate beats v3 fixed fusion and VisionPilot-only on the held-out scene, but Alpamayo-only
+  has lower normalized RMSE there. No claim is made that v4 beats both experts.
 - The blue corridor is derived from Alpamayo's predicted center trajectory, not a lane-segmentation output.
 - Ground truth is drawn only for qualitative evaluation and is not passed into either model or used
   to select the displayed trajectory.

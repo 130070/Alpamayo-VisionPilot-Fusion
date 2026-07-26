@@ -1,0 +1,273 @@
+diff --git a/VisionPilot/app/CMakeLists.txt b/VisionPilot/app/CMakeLists.txt
+index a0f3758f..d27f48d5 100644
+--- a/VisionPilot/app/CMakeLists.txt
++++ b/VisionPilot/app/CMakeLists.txt
+@@ -1,5 +1,6 @@
+ add_executable(VisionPilot
+         vision_pilot.cpp
++        alpamayo_guidance_fusion.cpp
+ )
+ 
+ set_target_properties(VisionPilot PROPERTIES
+diff --git a/VisionPilot/app/alpamayo_guidance_fusion.cpp b/VisionPilot/app/alpamayo_guidance_fusion.cpp
+new file mode 100644
+index 00000000..0af04ced
+--- /dev/null
++++ b/VisionPilot/app/alpamayo_guidance_fusion.cpp
+@@ -0,0 +1,136 @@
++#include "alpamayo_guidance_fusion.hpp"
++
++#include <logging/logger.hpp>
++
++#include <algorithm>
++#include <fstream>
++#include <sstream>
++#include <stdexcept>
++#include <vector>
++
++namespace visionpilot::alpamayo {
++namespace {
++
++std::vector<std::string> split_csv(const std::string& line)
++{
++    std::vector<std::string> fields;
++    std::stringstream stream(line);
++    std::string field;
++    while (std::getline(stream, field, ',')) fields.push_back(field);
++    return fields;
++}
++
++float parse_float(const std::string& value, const char* name, std::size_t line)
++{
++    try { return std::stof(value); }
++    catch (const std::exception&)
++    {
++        throw std::runtime_error(
++            "invalid " + std::string(name) + " at guidance line " + std::to_string(line));
++    }
++}
++
++std::uint64_t parse_u64(const std::string& value, const char* name, std::size_t line)
++{
++    try { return std::stoull(value); }
++    catch (const std::exception&)
++    {
++        throw std::runtime_error(
++            "invalid " + std::string(name) + " at guidance line " + std::to_string(line));
++    }
++}
++
++}  // namespace
++
++GuidanceFusion::GuidanceFusion(const std::string& csv_path, float max_weight)
++    : max_weight_(clamp(max_weight, 0.f, 1.f))
++{
++    if (csv_path.empty()) return;
++
++    std::ifstream input(csv_path);
++    if (!input) throw std::runtime_error("cannot open Alpamayo guidance CSV: " + csv_path);
++
++    std::string line;
++    if (!std::getline(input, line))
++        throw std::runtime_error("Alpamayo guidance CSV is empty: " + csv_path);
++    if (!line.empty() && line.back() == '\r') line.pop_back();
++    const std::string expected =
++        "source_frame_id,timestamp_us,alpamayo_t0_us,valid,cte_m,yaw_rad,curvature,"
++        "confidence,trajectory_spread_m,selected_sample_index,path_points";
++    if (line != expected)
++        throw std::runtime_error("unexpected Alpamayo guidance CSV header: " + line);
++
++    std::size_t line_number = 1;
++    while (std::getline(input, line))
++    {
++        ++line_number;
++        if (!line.empty() && line.back() == '\r') line.pop_back();
++        if (line.empty()) continue;
++        const auto fields = split_csv(line);
++        if (fields.size() != 11)
++            throw std::runtime_error(
++                "expected 11 guidance fields at line " + std::to_string(line_number));
++
++        const auto frame_id = parse_u64(fields[0], "source_frame_id", line_number);
++        Guidance guidance;
++        guidance.prediction_t0_us = parse_u64(fields[2], "alpamayo_t0_us", line_number);
++        guidance.valid = fields[3] == "1";
++        guidance.cte_m = parse_float(fields[4], "cte_m", line_number);
++        guidance.yaw_rad = parse_float(fields[5], "yaw_rad", line_number);
++        guidance.curvature = parse_float(fields[6], "curvature", line_number);
++        guidance.confidence = clamp(parse_float(fields[7], "confidence", line_number), 0.f, 1.f);
++        guidance.trajectory_spread_m =
++            parse_float(fields[8], "trajectory_spread_m", line_number);
++        guidance_[frame_id] = guidance;
++    }
++
++    VP_INFO(
++        "[NativeFusion] Loaded %zu Alpamayo guidance frames (max weight %.2f)",
++        guidance_.size(),
++        max_weight_);
++}
++
++FusedLateral GuidanceFusion::fuse(
++    std::uint64_t source_frame_id,
++    const visionpilot::fusion::LateralFusionEstimate& visionpilot) const
++{
++    FusedLateral output;
++    output.cte_m = visionpilot.cte_m;
++    output.yaw_rad = visionpilot.yaw_rad;
++    output.curvature = visionpilot.curvature;
++
++    const auto found = guidance_.find(source_frame_id);
++    if (found == guidance_.end() || !found->second.valid) return output;
++
++    const Guidance& alpamayo = found->second;
++    const float vision_confidence = visionpilot.path_valid
++                                        ? clamp(
++                                              static_cast<float>(visionpilot.path_inliers) / 30.f,
++                                              0.15f,
++                                              1.f)
++                                        : 0.f;
++    const float raw_weight = alpamayo.confidence /
++                             std::max(1e-6f, alpamayo.confidence + vision_confidence);
++    const float weight_limit = visionpilot.path_valid ? max_weight_ : 1.f;
++    const float weight = clamp(raw_weight, 0.f, weight_limit);
++
++    output.cte_m = (1.f - weight) * visionpilot.cte_m + weight * alpamayo.cte_m;
++    output.yaw_rad = (1.f - weight) * visionpilot.yaw_rad + weight * alpamayo.yaw_rad;
++    output.curvature =
++        (1.f - weight) * visionpilot.curvature + weight * alpamayo.curvature;
++    output.alpamayo_weight = weight;
++    output.alpamayo_valid = true;
++    output.alpamayo = alpamayo;
++
++    output.cte_m = clamp(output.cte_m, -3.f, 3.f);
++    output.yaw_rad = clamp(output.yaw_rad, -0.6f, 0.6f);
++    output.curvature = clamp(output.curvature, -0.2f, 0.2f);
++    return output;
++}
++
++float GuidanceFusion::clamp(float value, float low, float high)
++{
++    return std::max(low, std::min(value, high));
++}
++
++}  // namespace visionpilot::alpamayo
+diff --git a/VisionPilot/app/alpamayo_guidance_fusion.hpp b/VisionPilot/app/alpamayo_guidance_fusion.hpp
+new file mode 100644
+index 00000000..3c0fccf6
+--- /dev/null
++++ b/VisionPilot/app/alpamayo_guidance_fusion.hpp
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include <fusion/lateral_fusion.hpp>
++
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++
++namespace visionpilot::alpamayo {
++
++struct Guidance {
++    bool valid = false;
++    float cte_m = 0.f;
++    float yaw_rad = 0.f;
++    float curvature = 0.f;
++    float confidence = 0.f;
++    float trajectory_spread_m = 0.f;
++    std::uint64_t prediction_t0_us = 0;
++};
++
++struct FusedLateral {
++    float cte_m = 0.f;
++    float yaw_rad = 0.f;
++    float curvature = 0.f;
++    float alpamayo_weight = 0.f;
++    bool alpamayo_valid = false;
++    Guidance alpamayo;
++};
++
++class GuidanceFusion {
++public:
++    explicit GuidanceFusion(const std::string& csv_path = {}, float max_weight = 0.35f);
++
++    bool enabled() const { return !guidance_.empty(); }
++    FusedLateral fuse(
++        std::uint64_t source_frame_id,
++        const visionpilot::fusion::LateralFusionEstimate& visionpilot) const;
++
++private:
++    static float clamp(float value, float low, float high);
++
++    std::unordered_map<std::uint64_t, Guidance> guidance_;
++    float max_weight_ = 0.35f;
++};
++
++}  // namespace visionpilot::alpamayo
+diff --git a/VisionPilot/app/vision_pilot.cpp b/VisionPilot/app/vision_pilot.cpp
+index 9d924687..2a360dd6 100644
+--- a/VisionPilot/app/vision_pilot.cpp
++++ b/VisionPilot/app/vision_pilot.cpp
+@@ -22,6 +22,7 @@
+ #include "camera_interface/v4l2_camera_interface.hpp"
+ #include "camera_interface/file_interface.hpp"
+ #include "vehicle_interface/file_interface.hpp"
++#include "alpamayo_guidance_fusion.hpp"
+ 
+ #if ENABLE_ROS2_INTERFACE
+ #include <rclcpp/rclcpp.hpp>
+@@ -80,6 +81,12 @@ int main(int argc, char** argv)
+     vm::InferencePipeline pipeline(engine, cfg.inference);
+     Planner planner(cfg.speed_limit, cfg.Lf);
+ 
++    const char* guidance_env = std::getenv("VISIONPILOT_ALPAMAYO_GUIDANCE");
++    const char* max_weight_env = std::getenv("VISIONPILOT_ALPAMAYO_MAX_WEIGHT");
++    const float max_weight = max_weight_env ? std::stof(max_weight_env) : 0.35f;
++    visionpilot::alpamayo::GuidanceFusion native_fusion(
++        guidance_env ? guidance_env : "", max_weight);
++
+     // ── Init visualization assets once based on mode ──────────────────────────
+     if (debug_viz)
+     {
+@@ -129,6 +136,9 @@ int main(int argc, char** argv)
+             << "has_cipo,cipo_distance_m,cipo_velocity_ms,steering_rad,acceleration_ms2,"
+             << "pre_ms,autodrive_ms,autosteer_ms,autospeed_ms,parallel_wall_ms,"
+             << "path_valid,path_inliers,path_points,"
++            << "vp_cte_m,vp_yaw_rad,vp_curvature,"
++            << "alpamayo_valid,alpamayo_cte_m,alpamayo_yaw_rad,alpamayo_curvature,"
++            << "alpamayo_confidence,alpamayo_weight,alpamayo_trajectory_spread_m,alpamayo_t0_us,"
+             << "autodrive_valid,autodrive_flag_prob,autodrive_dist_normalized,autodrive_curvature_raw,"
+             << "autospeed_valid,autospeed_detections\n";
+     }
+@@ -165,9 +175,11 @@ int main(int argc, char** argv)
+             pipeline.latency().print();
+ 
+             const double ego_v = vehicle_interface->read();
+-            const double cte = r->lateral.cte_m;
+-            const double epsi = r->lateral.yaw_rad;
+-            const double kappa = r->lateral.curvature;
++            const std::uint64_t source_frame_id = r->frame_id - 1;
++            const auto fused_lateral = native_fusion.fuse(source_frame_id, r->lateral);
++            const double cte = fused_lateral.cte_m;
++            const double epsi = fused_lateral.yaw_rad;
++            const double kappa = fused_lateral.curvature;
+ 
+             // has_cipo: tracker-based — true only when filter tracks a target
+             // closer than D_MAX. cipo_raw_found alone must not gate the planner.
+@@ -215,6 +227,17 @@ int main(int argc, char** argv)
+                     << (r->lateral.path_valid ? 1 : 0) << ','
+                     << r->lateral.path_inliers << ','
+                     << r->lateral.path_points << ','
++                    << r->lateral.cte_m << ','
++                    << r->lateral.yaw_rad << ','
++                    << r->lateral.curvature << ','
++                    << (fused_lateral.alpamayo_valid ? 1 : 0) << ','
++                    << fused_lateral.alpamayo.cte_m << ','
++                    << fused_lateral.alpamayo.yaw_rad << ','
++                    << fused_lateral.alpamayo.curvature << ','
++                    << fused_lateral.alpamayo.confidence << ','
++                    << fused_lateral.alpamayo_weight << ','
++                    << fused_lateral.alpamayo.trajectory_spread_m << ','
++                    << fused_lateral.alpamayo.prediction_t0_us << ','
+                     << (r->auto_drive.valid ? 1 : 0) << ','
+                     << r->auto_drive.flag_prob << ','
+                     << r->auto_drive.dist_normalized << ','

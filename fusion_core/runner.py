@@ -31,6 +31,7 @@ class FusionRunConfig:
     lane_width: float = 3.6
     lane_departure_threshold: float = 1.8
     alpamayo_max_weight: float = 0.35
+    neural_fusion_model: Path | None = None
     hf_endpoint: str = "https://hf-mirror.com"
 
     @property
@@ -119,6 +120,8 @@ class FusionRunner:
             raise RuntimeError(f"VisionPilot config is missing: {base_config}")
         if not 0.0 <= self.config.alpamayo_max_weight <= 1.0:
             raise RuntimeError("Alpamayo native-fusion max weight must be between 0 and 1")
+        if self.config.neural_fusion_model is not None and not self.config.neural_fusion_model.is_file():
+            raise RuntimeError(f"Neural fusion model is missing: {self.config.neural_fusion_model}")
 
     def _base_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -207,21 +210,24 @@ class FusionRunner:
         )
 
     def _run_visionpilot_calibrated(self) -> None:
+        command: list[str | Path] = [
+            self.config.scripts_dir / "run_visionpilot_backend.sh",
+            "--dataset",
+            self.config.shared_dir,
+            "--output-prefix",
+            self.config.calibrated_prefix,
+            "--config",
+            self.config.calibrated_config,
+            "--alpamayo-guidance",
+            self.config.alpamayo_guidance,
+            "--alpamayo-max-weight",
+            str(self.config.alpamayo_max_weight),
+        ]
+        if self.config.neural_fusion_model is not None:
+            command.extend(["--neural-fusion-model", self.config.neural_fusion_model])
         self._run(
             "5/7 run native planning fusion",
-            [
-                self.config.scripts_dir / "run_visionpilot_backend.sh",
-                "--dataset",
-                self.config.shared_dir,
-                "--output-prefix",
-                self.config.calibrated_prefix,
-                "--config",
-                self.config.calibrated_config,
-                "--alpamayo-guidance",
-                self.config.alpamayo_guidance,
-                "--alpamayo-max-weight",
-                str(self.config.alpamayo_max_weight),
-            ],
+            command,
         )
 
     def _verify_native_fusion(self) -> None:
@@ -234,6 +240,11 @@ class FusionRunner:
                 Path(f"{self.config.calibrated_prefix}.csv"),
                 "--report",
                 self.config.native_fusion_report,
+                *(
+                    ["--neural-model", self.config.neural_fusion_model]
+                    if self.config.neural_fusion_model is not None
+                    else []
+                ),
             ],
         )
 

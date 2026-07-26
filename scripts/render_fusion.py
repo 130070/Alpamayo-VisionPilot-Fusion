@@ -212,7 +212,7 @@ def draw_header(frame: np.ndarray) -> np.ndarray:
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle((14, 14, 590, 120), radius=7, fill=(0, 0, 0, 180))
-    draw.text((30, 26), "ALPAMAYO + VISIONPILOT NATIVE FUSION", font=font(21), fill=(255, 255, 255, 255))
+    draw.text((30, 26), "LEARNED NEURAL FUSION", font=font(21), fill=(255, 255, 255, 255))
     draw.line((30, 70, 72, 70), fill=(*ALPAMAYO_BLUE, 255), width=6)
     draw.text((84, 59), "Alpamayo future trajectory", font=font(16), fill=(255, 255, 255, 255))
     draw.line((30, 98, 72, 98), fill=(*GROUND_TRUTH_RED, 255), width=4)
@@ -305,12 +305,21 @@ def build_canvas(
         acceleration = telemetry_value(telemetry, "acceleration_ms2")
         latency = telemetry_value(telemetry, "parallel_wall_ms")
         cte = telemetry_value(telemetry, "cte_m")
-        native_weight = telemetry_value(telemetry, "alpamayo_weight")
+        cte_weight = telemetry_value(
+            telemetry, "alpamayo_cte_weight", telemetry_value(telemetry, "alpamayo_weight")
+        )
+        yaw_weight = telemetry_value(
+            telemetry, "alpamayo_yaw_weight", telemetry_value(telemetry, "alpamayo_weight")
+        )
+        curvature_weight = telemetry_value(
+            telemetry, "alpamayo_curvature_weight", telemetry_value(telemetry, "alpamayo_weight")
+        )
         departure = lane_departure_state(telemetry, lane_warning_threshold_m)
         departure_text = departure.upper() if departure and departure != "none" else "none"
         metrics = [
             f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text} | FUSED CTE {cte:+.2f} m",
-            f"native fusion A:{native_weight:.2f} VP:{1.0 - native_weight:.2f} | steer {steering:+.3f} | accel {acceleration:+.2f}",
+            f"NEURAL GATE  A c/y/k: {cte_weight:.2f}/{yaw_weight:.2f}/{curvature_weight:.2f} | "
+            f"steer {steering:+.3f} | accel {acceleration:+.2f}",
             f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
             f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m | {latency:.1f} ms",
         ]
@@ -413,6 +422,10 @@ def main() -> int:
                 "visionpilot_latency_ms": telemetry.get("parallel_wall_ms", "") if telemetry else "",
                 "native_fusion_alpamayo_valid": telemetry.get("alpamayo_valid", "") if telemetry else "",
                 "native_fusion_alpamayo_weight": telemetry.get("alpamayo_weight", "") if telemetry else "",
+                "native_fusion_alpamayo_cte_weight": telemetry.get("alpamayo_cte_weight", "") if telemetry else "",
+                "native_fusion_alpamayo_yaw_weight": telemetry.get("alpamayo_yaw_weight", "") if telemetry else "",
+                "native_fusion_alpamayo_curvature_weight": telemetry.get("alpamayo_curvature_weight", "") if telemetry else "",
+                "native_fusion_mode": telemetry.get("fusion_mode", "") if telemetry else "",
                 "native_fusion_alpamayo_cte_m": telemetry.get("alpamayo_cte_m", "") if telemetry else "",
                 "native_fusion_alpamayo_yaw_rad": telemetry.get("alpamayo_yaw_rad", "") if telemetry else "",
                 "native_fusion_alpamayo_curvature": telemetry.get("alpamayo_curvature", "") if telemetry else "",
@@ -433,11 +446,11 @@ def main() -> int:
         writer.writerows(merged_rows)
 
     metadata = {
-        "title": "Alpamayo 1.5 + VisionPilot native planning fusion",
-        "fusion_type": "frame-aligned native C++ planning-level inference fusion",
+        "title": "Alpamayo 1.5 + VisionPilot learned neural fusion",
+        "fusion_type": "frame-aligned learned mixture-of-experts gate inside the native C++ planner",
         "not_model_weight_fusion": True,
         "native_planning_fusion": True,
-        "planner_inputs": "confidence-weighted CTE, yaw, and curvature from both backends",
+        "planner_inputs": "independently neural-gated CTE, yaw, and curvature from both backends",
         "clip_id": shared["clip_id"],
         "shared_camera": shared["camera"],
         "resolution": [CANVAS_WIDTH, CANVAS_HEIGHT],

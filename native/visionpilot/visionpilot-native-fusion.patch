@@ -11,15 +11,18 @@ index a0f3758f..d27f48d5 100644
  set_target_properties(VisionPilot PROPERTIES
 diff --git a/VisionPilot/app/alpamayo_guidance_fusion.cpp b/VisionPilot/app/alpamayo_guidance_fusion.cpp
 new file mode 100644
-index 00000000..0af04ced
+index 00000000..10123e15
 --- /dev/null
 +++ b/VisionPilot/app/alpamayo_guidance_fusion.cpp
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,273 @@
 +#include "alpamayo_guidance_fusion.hpp"
 +
 +#include <logging/logger.hpp>
++#include <nlohmann/json.hpp>
 +
 +#include <algorithm>
++#include <array>
++#include <cmath>
 +#include <fstream>
 +#include <sstream>
 +#include <stdexcept>
@@ -59,7 +62,10 @@ index 00000000..0af04ced
 +
 +}  // namespace
 +
-+GuidanceFusion::GuidanceFusion(const std::string& csv_path, float max_weight)
++GuidanceFusion::GuidanceFusion(
++    const std::string& csv_path,
++    float max_weight,
++    const std::string& neural_model_path)
 +    : max_weight_(clamp(max_weight, 0.f, 1.f))
 +{
 +    if (csv_path.empty()) return;
@@ -90,6 +96,7 @@ index 00000000..0af04ced
 +
 +        const auto frame_id = parse_u64(fields[0], "source_frame_id", line_number);
 +        Guidance guidance;
++        guidance.timestamp_us = parse_u64(fields[1], "timestamp_us", line_number);
 +        guidance.prediction_t0_us = parse_u64(fields[2], "alpamayo_t0_us", line_number);
 +        guidance.valid = fields[3] == "1";
 +        guidance.cte_m = parse_float(fields[4], "cte_m", line_number);
@@ -101,15 +108,127 @@ index 00000000..0af04ced
 +        guidance_[frame_id] = guidance;
 +    }
 +
++    if (!neural_model_path.empty()) load_neural_model(neural_model_path);
++
 +    VP_INFO(
-+        "[NativeFusion] Loaded %zu Alpamayo guidance frames (max weight %.2f)",
++        "[NativeFusion] Loaded %zu Alpamayo guidance frames (max weight %.2f, mode=%s)",
 +        guidance_.size(),
-+        max_weight_);
++        max_weight_,
++        neural_enabled_ ? "neural" : "confidence");
++}
++
++void GuidanceFusion::load_neural_model(const std::string& path)
++{
++    std::ifstream input(path);
++    if (!input) throw std::runtime_error("cannot open neural fusion model: " + path);
++    nlohmann::json model;
++    input >> model;
++    if (model.at("format").get<std::string>() != "alpamayo-visionpilot-neural-gate-v1")
++        throw std::runtime_error("unsupported neural fusion model format");
++
++    const std::vector<std::string> expected_features = {
++        "visionpilot_cte_m",
++        "visionpilot_yaw_rad",
++        "visionpilot_curvature",
++        "alpamayo_cte_m",
++        "alpamayo_yaw_rad",
++        "alpamayo_curvature",
++        "alpamayo_confidence",
++        "log1p_trajectory_spread_m",
++        "visionpilot_path_confidence",
++        "ego_speed_mps",
++        "prediction_age_s",
++        "curvature_disagreement",
++    };
++    if (model.at("feature_names").get<std::vector<std::string>>() != expected_features)
++        throw std::runtime_error("neural fusion feature contract does not match this binary");
++
++    feature_mean_ = model.at("feature_mean").get<std::vector<float>>();
++    feature_std_ = model.at("feature_std").get<std::vector<float>>();
++    hidden_weight_ = model.at("hidden_weight").get<std::vector<std::vector<float>>>();
++    hidden_bias_ = model.at("hidden_bias").get<std::vector<float>>();
++    output_weight_ = model.at("output_weight").get<std::vector<std::vector<float>>>();
++    output_bias_ = model.at("output_bias").get<std::vector<float>>();
++    neural_max_weight_ = clamp(model.at("max_alpamayo_weight").get<float>(), 0.f, 1.f);
++
++    const std::size_t inputs = expected_features.size();
++    const std::size_t hidden = hidden_bias_.size();
++    if (feature_mean_.size() != inputs || feature_std_.size() != inputs || hidden == 0 ||
++        hidden_weight_.size() != hidden || output_weight_.size() != 3 ||
++        output_bias_.size() != 3)
++        throw std::runtime_error("invalid neural fusion tensor dimensions");
++    for (std::size_t index = 0; index < inputs; ++index)
++        if (!std::isfinite(feature_mean_[index]) || !std::isfinite(feature_std_[index]) ||
++            feature_std_[index] <= 0.f)
++            throw std::runtime_error("invalid neural fusion normalization values");
++    for (const auto& row : hidden_weight_)
++        if (row.size() != inputs) throw std::runtime_error("invalid neural hidden weight shape");
++    for (const auto& row : output_weight_)
++        if (row.size() != hidden) throw std::runtime_error("invalid neural output weight shape");
++
++    neural_enabled_ = true;
++    VP_INFO(
++        "[NeuralFusion] Loaded %zu-%zu-3 gate from %s (max Alpamayo weight %.2f)",
++        inputs,
++        hidden,
++        path.c_str(),
++        neural_max_weight_);
++}
++
++std::array<float, 3> GuidanceFusion::neural_weights(
++    const Guidance& alpamayo,
++    const visionpilot::fusion::LateralFusionEstimate& visionpilot,
++    float vision_confidence,
++    float ego_speed_mps) const
++{
++    const float age_seconds = alpamayo.timestamp_us >= alpamayo.prediction_t0_us
++                                  ? static_cast<float>(
++                                        alpamayo.timestamp_us - alpamayo.prediction_t0_us) /
++                                        1'000'000.f
++                                  : 0.f;
++    const std::array<float, 12> raw = {
++        visionpilot.cte_m,
++        visionpilot.yaw_rad,
++        visionpilot.curvature,
++        alpamayo.cte_m,
++        alpamayo.yaw_rad,
++        alpamayo.curvature,
++        alpamayo.confidence,
++        std::log1p(std::max(0.f, alpamayo.trajectory_spread_m)),
++        vision_confidence,
++        ego_speed_mps,
++        age_seconds,
++        std::abs(visionpilot.curvature - alpamayo.curvature),
++    };
++    std::array<float, 12> normalized{};
++    for (std::size_t index = 0; index < raw.size(); ++index)
++        normalized[index] = (raw[index] - feature_mean_[index]) / feature_std_[index];
++
++    std::vector<float> hidden(hidden_bias_.size());
++    for (std::size_t row = 0; row < hidden.size(); ++row)
++    {
++        float value = hidden_bias_[row];
++        for (std::size_t column = 0; column < raw.size(); ++column)
++            value += hidden_weight_[row][column] * normalized[column];
++        hidden[row] = std::tanh(value);
++    }
++
++    std::array<float, 3> weights{};
++    for (std::size_t row = 0; row < weights.size(); ++row)
++    {
++        float logit = output_bias_[row];
++        for (std::size_t column = 0; column < hidden.size(); ++column)
++            logit += output_weight_[row][column] * hidden[column];
++        logit = clamp(logit, -20.f, 20.f);
++        weights[row] = neural_max_weight_ / (1.f + std::exp(-logit));
++    }
++    return weights;
 +}
 +
 +FusedLateral GuidanceFusion::fuse(
 +    std::uint64_t source_frame_id,
-+    const visionpilot::fusion::LateralFusionEstimate& visionpilot) const
++    const visionpilot::fusion::LateralFusionEstimate& visionpilot,
++    float ego_speed_mps) const
 +{
 +    FusedLateral output;
 +    output.cte_m = visionpilot.cte_m;
@@ -120,23 +239,41 @@ index 00000000..0af04ced
 +    if (found == guidance_.end() || !found->second.valid) return output;
 +
 +    const Guidance& alpamayo = found->second;
-+    const float vision_confidence = visionpilot.path_valid
-+                                        ? clamp(
-+                                              static_cast<float>(visionpilot.path_inliers) / 30.f,
-+                                              0.15f,
-+                                              1.f)
-+                                        : 0.f;
-+    const float raw_weight = alpamayo.confidence /
-+                             std::max(1e-6f, alpamayo.confidence + vision_confidence);
-+    const float weight_limit = visionpilot.path_valid ? max_weight_ : 1.f;
-+    const float weight = clamp(raw_weight, 0.f, weight_limit);
++    const float path_confidence = visionpilot.path_valid
++                                      ? clamp(
++                                            static_cast<float>(visionpilot.path_inliers) / 30.f,
++                                            0.f,
++                                            1.f)
++                                      : 0.f;
++    std::array<float, 3> weights{};
++    if (!visionpilot.path_valid)
++    {
++        weights = {1.f, 1.f, 1.f};
++    }
++    else if (neural_enabled_)
++    {
++        weights = neural_weights(alpamayo, visionpilot, path_confidence, ego_speed_mps);
++    }
++    else
++    {
++        const float analytic_confidence = std::max(0.15f, path_confidence);
++        const float raw_weight = alpamayo.confidence /
++                                 std::max(1e-6f, alpamayo.confidence + analytic_confidence);
++        const float weight = clamp(raw_weight, 0.f, max_weight_);
++        weights = {weight, weight, weight};
++    }
 +
-+    output.cte_m = (1.f - weight) * visionpilot.cte_m + weight * alpamayo.cte_m;
-+    output.yaw_rad = (1.f - weight) * visionpilot.yaw_rad + weight * alpamayo.yaw_rad;
++    output.cte_m = (1.f - weights[0]) * visionpilot.cte_m + weights[0] * alpamayo.cte_m;
++    output.yaw_rad =
++        (1.f - weights[1]) * visionpilot.yaw_rad + weights[1] * alpamayo.yaw_rad;
 +    output.curvature =
-+        (1.f - weight) * visionpilot.curvature + weight * alpamayo.curvature;
-+    output.alpamayo_weight = weight;
++        (1.f - weights[2]) * visionpilot.curvature + weights[2] * alpamayo.curvature;
++    output.alpamayo_cte_weight = weights[0];
++    output.alpamayo_yaw_weight = weights[1];
++    output.alpamayo_curvature_weight = weights[2];
++    output.alpamayo_weight = (weights[0] + weights[1] + weights[2]) / 3.f;
 +    output.alpamayo_valid = true;
++    output.neural_fusion = neural_enabled_;
 +    output.alpamayo = alpamayo;
 +
 +    output.cte_m = clamp(output.cte_m, -3.f, 3.f);
@@ -153,17 +290,19 @@ index 00000000..0af04ced
 +}  // namespace visionpilot::alpamayo
 diff --git a/VisionPilot/app/alpamayo_guidance_fusion.hpp b/VisionPilot/app/alpamayo_guidance_fusion.hpp
 new file mode 100644
-index 00000000..3c0fccf6
+index 00000000..6910f6da
 --- /dev/null
 +++ b/VisionPilot/app/alpamayo_guidance_fusion.hpp
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,71 @@
 +#pragma once
 +
 +#include <fusion/lateral_fusion.hpp>
 +
++#include <array>
 +#include <cstdint>
 +#include <string>
 +#include <unordered_map>
++#include <vector>
 +
 +namespace visionpilot::alpamayo {
 +
@@ -174,6 +313,7 @@ index 00000000..3c0fccf6
 +    float curvature = 0.f;
 +    float confidence = 0.f;
 +    float trajectory_spread_m = 0.f;
++    std::uint64_t timestamp_us = 0;
 +    std::uint64_t prediction_t0_us = 0;
 +};
 +
@@ -182,29 +322,51 @@ index 00000000..3c0fccf6
 +    float yaw_rad = 0.f;
 +    float curvature = 0.f;
 +    float alpamayo_weight = 0.f;
++    float alpamayo_cte_weight = 0.f;
++    float alpamayo_yaw_weight = 0.f;
++    float alpamayo_curvature_weight = 0.f;
 +    bool alpamayo_valid = false;
++    bool neural_fusion = false;
 +    Guidance alpamayo;
 +};
 +
 +class GuidanceFusion {
 +public:
-+    explicit GuidanceFusion(const std::string& csv_path = {}, float max_weight = 0.35f);
++    explicit GuidanceFusion(
++        const std::string& csv_path = {},
++        float max_weight = 0.35f,
++        const std::string& neural_model_path = {});
 +
 +    bool enabled() const { return !guidance_.empty(); }
 +    FusedLateral fuse(
 +        std::uint64_t source_frame_id,
-+        const visionpilot::fusion::LateralFusionEstimate& visionpilot) const;
++        const visionpilot::fusion::LateralFusionEstimate& visionpilot,
++        float ego_speed_mps) const;
 +
 +private:
 +    static float clamp(float value, float low, float high);
++    void load_neural_model(const std::string& path);
++    std::array<float, 3> neural_weights(
++        const Guidance& alpamayo,
++        const visionpilot::fusion::LateralFusionEstimate& visionpilot,
++        float vision_confidence,
++        float ego_speed_mps) const;
 +
 +    std::unordered_map<std::uint64_t, Guidance> guidance_;
 +    float max_weight_ = 0.35f;
++    bool neural_enabled_ = false;
++    float neural_max_weight_ = 1.f;
++    std::vector<float> feature_mean_;
++    std::vector<float> feature_std_;
++    std::vector<std::vector<float>> hidden_weight_;
++    std::vector<float> hidden_bias_;
++    std::vector<std::vector<float>> output_weight_;
++    std::vector<float> output_bias_;
 +};
 +
 +}  // namespace visionpilot::alpamayo
 diff --git a/VisionPilot/app/vision_pilot.cpp b/VisionPilot/app/vision_pilot.cpp
-index 9d924687..2a360dd6 100644
+index 9d924687..63fc5a89 100644
 --- a/VisionPilot/app/vision_pilot.cpp
 +++ b/VisionPilot/app/vision_pilot.cpp
 @@ -22,6 +22,7 @@
@@ -215,30 +377,35 @@ index 9d924687..2a360dd6 100644
  
  #if ENABLE_ROS2_INTERFACE
  #include <rclcpp/rclcpp.hpp>
-@@ -80,6 +81,12 @@ int main(int argc, char** argv)
+@@ -80,6 +81,15 @@ int main(int argc, char** argv)
      vm::InferencePipeline pipeline(engine, cfg.inference);
      Planner planner(cfg.speed_limit, cfg.Lf);
  
 +    const char* guidance_env = std::getenv("VISIONPILOT_ALPAMAYO_GUIDANCE");
 +    const char* max_weight_env = std::getenv("VISIONPILOT_ALPAMAYO_MAX_WEIGHT");
++    const char* neural_model_env = std::getenv("VISIONPILOT_NEURAL_FUSION_MODEL");
 +    const float max_weight = max_weight_env ? std::stof(max_weight_env) : 0.35f;
 +    visionpilot::alpamayo::GuidanceFusion native_fusion(
-+        guidance_env ? guidance_env : "", max_weight);
++        guidance_env ? guidance_env : "",
++        max_weight,
++        neural_model_env ? neural_model_env : "");
 +
      // ── Init visualization assets once based on mode ──────────────────────────
      if (debug_viz)
      {
-@@ -129,6 +136,9 @@ int main(int argc, char** argv)
+@@ -129,6 +139,11 @@ int main(int argc, char** argv)
              << "has_cipo,cipo_distance_m,cipo_velocity_ms,steering_rad,acceleration_ms2,"
              << "pre_ms,autodrive_ms,autosteer_ms,autospeed_ms,parallel_wall_ms,"
              << "path_valid,path_inliers,path_points,"
 +            << "vp_cte_m,vp_yaw_rad,vp_curvature,"
 +            << "alpamayo_valid,alpamayo_cte_m,alpamayo_yaw_rad,alpamayo_curvature,"
-+            << "alpamayo_confidence,alpamayo_weight,alpamayo_trajectory_spread_m,alpamayo_t0_us,"
++            << "alpamayo_confidence,alpamayo_weight,alpamayo_cte_weight,alpamayo_yaw_weight,"
++            << "alpamayo_curvature_weight,fusion_mode,alpamayo_trajectory_spread_m,"
++            << "alpamayo_timestamp_us,alpamayo_t0_us,"
              << "autodrive_valid,autodrive_flag_prob,autodrive_dist_normalized,autodrive_curvature_raw,"
              << "autospeed_valid,autospeed_detections\n";
      }
-@@ -165,9 +175,11 @@ int main(int argc, char** argv)
+@@ -165,9 +180,12 @@ int main(int argc, char** argv)
              pipeline.latency().print();
  
              const double ego_v = vehicle_interface->read();
@@ -246,14 +413,15 @@ index 9d924687..2a360dd6 100644
 -            const double epsi = r->lateral.yaw_rad;
 -            const double kappa = r->lateral.curvature;
 +            const std::uint64_t source_frame_id = r->frame_id - 1;
-+            const auto fused_lateral = native_fusion.fuse(source_frame_id, r->lateral);
++            const auto fused_lateral = native_fusion.fuse(
++                source_frame_id, r->lateral, static_cast<float>(ego_v));
 +            const double cte = fused_lateral.cte_m;
 +            const double epsi = fused_lateral.yaw_rad;
 +            const double kappa = fused_lateral.curvature;
  
              // has_cipo: tracker-based — true only when filter tracks a target
              // closer than D_MAX. cipo_raw_found alone must not gate the planner.
-@@ -215,6 +227,17 @@ int main(int argc, char** argv)
+@@ -215,6 +233,22 @@ int main(int argc, char** argv)
                      << (r->lateral.path_valid ? 1 : 0) << ','
                      << r->lateral.path_inliers << ','
                      << r->lateral.path_points << ','
@@ -266,7 +434,12 @@ index 9d924687..2a360dd6 100644
 +                    << fused_lateral.alpamayo.curvature << ','
 +                    << fused_lateral.alpamayo.confidence << ','
 +                    << fused_lateral.alpamayo_weight << ','
++                    << fused_lateral.alpamayo_cte_weight << ','
++                    << fused_lateral.alpamayo_yaw_weight << ','
++                    << fused_lateral.alpamayo_curvature_weight << ','
++                    << (fused_lateral.neural_fusion ? "neural" : "confidence") << ','
 +                    << fused_lateral.alpamayo.trajectory_spread_m << ','
++                    << fused_lateral.alpamayo.timestamp_us << ','
 +                    << fused_lateral.alpamayo.prediction_t0_us << ','
                      << (r->auto_drive.valid ? 1 : 0) << ','
                      << r->auto_drive.flag_prob << ','

@@ -109,10 +109,14 @@ def main() -> int:
         "scripts/run_visionpilot_backend.sh",
         "scripts/render_fusion.py",
         "scripts/run_fusion.sh",
+        "scripts/run_neural_multiscene_v4.sh",
+        "scripts/train_neural_fusion.py",
         "fusion_core/__init__.py",
         "fusion_core/runner.py",
         "docker/visionpilot-cuda12.Dockerfile",
         "native/visionpilot/visionpilot-native-fusion.patch",
+        "native/visionpilot/visionpilot-native-fusion-v3.patch",
+        "models/neural_fusion_v4.json",
     )
     for relative in required_project_files:
         require_path(report, "Project file", project / relative)
@@ -144,7 +148,7 @@ def main() -> int:
     else:
         report.failed(
             "Native fusion source",
-            "run scripts/setup_visionpilot_a100.sh to apply the v3 patch",
+            "run scripts/setup_visionpilot_a100.sh to apply the v4 patch",
         )
 
     docker = docker_command()
@@ -165,10 +169,10 @@ def main() -> int:
         )
         if image and image.returncode == 0:
             version = image.stdout.strip()
-            if version.startswith("v3-native-fusion-"):
+            if version.startswith("v4-neural-fusion-"):
                 report.passed("VisionPilot image", f"visionpilot:gpu ({version})")
             else:
-                report.failed("VisionPilot image", f"native v3 image required, got {version}")
+                report.failed("VisionPilot image", f"neural-fusion v4 image required, got {version}")
         else:
             report.failed("VisionPilot image", "visionpilot:gpu is missing")
         container_gpu = command(
