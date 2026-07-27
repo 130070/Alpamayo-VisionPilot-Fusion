@@ -1,0 +1,43 @@
+{
+  "verified": true,
+  "fusion_boundary": "VisionPilot C++ planner input",
+  "equation": "fused=(1-alpamayo_weight)*visionpilot+alpamayo_weight*alpamayo",
+  "telemetry_rows": 49,
+  "valid_alpamayo_rows": 49,
+  "positive_weight_rows": 49,
+  "changed_planner_input_rows": 49,
+  "alpamayo_weight": {
+    "min": 0.567977,
+    "max": 0.849948
+  },
+  "alpamayo_confidence": {
+    "min": 0.128537,
+    "max": 0.514442
+  },
+  "maximum_equation_residual": {
+    "cte_m": 9.461659999931982e-07,
+    "yaw_rad": 6.375830000071581e-07,
+    "curvature": 6.782124999799022e-08
+  },
+  "fusion_mode": "neural",
+  "component_weight": {
+    "alpamayo_cte_weight": {
+      "min": 0.729653,
+      "max": 0.849996
+    },
+    "alpamayo_yaw_weight": {
+      "min": 0.0370869,
+      "max": 0.85
+    },
+    "alpamayo_curvature_weight": {
+      "min": 0.00439126,
+      "max": 0.85
+    }
+  },
+  "maximum_neural_weight_residual": 1.0600325520249143e-05,
+  "tolerance": 2e-05,
+  "planner_outputs_checked_finite": [
+    "steering_rad",
+    "acceleration_ms2"
+  ]
+}

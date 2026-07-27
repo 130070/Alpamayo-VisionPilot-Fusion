@@ -2,7 +2,8 @@
 
 This guide starts with a clean Ubuntu A100 server and ends with one MP4 whose steering and
 acceleration were computed from Alpamayo and VisionPilot together through the learned v4 gate at
-VisionPilot's native C++ planning boundary.
+VisionPilot's native C++ planning boundary. The v4.1 release adds a visual comparison of the
+resulting Planner state without changing the v4 model or native control computation.
 
 ## 1. Required Hardware And Accounts
 
@@ -317,6 +318,33 @@ scripts/run_neural_multiscene_v4.sh
 The script audits each scene and writes the cover to
 `outputs/neural_fusion_v4/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4`.
 
+To reproduce the v4.1 visualization from those verified native v4 outputs, run:
+
+```bash
+cd "$HOME/Alpamayo-VisionPilot-Fusion"
+BASELINE_WORK=outputs/code_fusion_v40_full/work \
+HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" \
+scripts/render_neural_multiscene_v4_1.sh
+```
+
+Use `BASELINE_WORK=outputs/work` when the baseline was produced by the default runner location.
+The script verifies the neural gate and blend equations again for every scene, renders the three
+Planner comparison curves and gate bars, and writes:
+
+```text
+outputs/neural_fusion_v4_1/
+|-- baseline/alpamayo_visionpilot_fusion.mp4
+`-- multiscene
+    |-- left_turn_18m/final/alpamayo_visionpilot_fusion.mp4
+    |-- left_turn_5m/final/alpamayo_visionpilot_fusion.mp4
+    |-- right_turn_14m/final/alpamayo_visionpilot_fusion.mp4
+    `-- cover/alpamayo_visionpilot_neural_fusion_v4_1_2x2.mp4
+```
+
+The green, yellow and orange curves are constant-curvature visual reconstructions. CTE, yaw,
+curvature, learned weights, steering and acceleration are exact CSV values; the reconstructed
+curves are not additional model outputs and do not change control.
+
 ## 10. Verify The Final Media
 
 ```bash
@@ -349,7 +377,7 @@ grep '\[OnnxEngine\] provider=cuda' \
 cat outputs/final/cte_calibration_report.json
 ```
 
-For v4.0, the default demo report should show `warning_threshold_m` as `1.8` and
+For v4.0 and v4.1, the default demo report should show `warning_threshold_m` as `1.8` and
 `selected_warning_fraction` as `0.0`.
 
 Confirm that native planning fusion was loaded and exported:
@@ -375,6 +403,18 @@ Run the environment checker again. It now validates the final MP4 too:
 python3 scripts/check_environment.py
 ```
 
+Verify the v4.1 cover independently:
+
+```bash
+ffprobe -v error \
+  -select_streams v:0 \
+  -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,duration \
+  -of json \
+  outputs/neural_fusion_v4_1/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_1_2x2.mp4
+```
+
+Expected properties are H.264, `1280x720`, `5 FPS`, `50` frames and `10.0` seconds.
+
 ## 11. Download To Windows
 
 Run this in Windows PowerShell, replacing the placeholders:
@@ -385,6 +425,8 @@ scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/fusion_metadata.json .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/final/cte_calibration_report.json .
 scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/neural_fusion_v4/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_2x2.mp4 .
+scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/neural_fusion_v4_1/multiscene/cover/alpamayo_visionpilot_neural_fusion_v4_1_2x2.mp4 .
+scp <SERVER_USER>@<SERVER_IP>:~/Alpamayo-VisionPilot-Fusion/outputs/neural_fusion_v4_1/baseline/fusion_telemetry.csv .
 ```
 
 ## Troubleshooting

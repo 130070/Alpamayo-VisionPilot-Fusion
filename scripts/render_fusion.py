@@ -21,6 +21,9 @@ CANVAS_HEIGHT = 720
 VIDEO_HEIGHT = 620
 ALPAMAYO_BLUE = (30, 174, 255)
 GROUND_TRUTH_RED = (255, 70, 55)
+FUSED_GREEN = (55, 235, 135)
+VISIONPILOT_ORANGE = (255, 165, 55)
+V3_YELLOW = (255, 220, 70)
 
 
 def parse_args() -> argparse.Namespace:
@@ -115,6 +118,14 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, text_font, width: int, lines
     return output
 
 
+def fit_font(draw: ImageDraw.ImageDraw, text: str, max_width: int, start: int = 14) -> ImageFont.ImageFont:
+    for size in range(start, 9, -1):
+        candidate = font(size)
+        if draw.textbbox((0, 0), text, font=candidate)[2] <= max_width:
+            return candidate
+    return font(9)
+
+
 def selected_coc(result: dict) -> str:
     value = result["cot"]
     if isinstance(value, str) and value.startswith("["):
@@ -160,6 +171,115 @@ def project_result(demo, result: dict, timestamp_us: int, context: dict):
 
 def scale_points(points: np.ndarray, width: int, height: int) -> np.ndarray:
     return points * np.array([width / 1280.0, height / 720.0], dtype=np.float64)
+
+
+def reconstruct_planner_path(
+    cte_m: float,
+    yaw_rad: float,
+    curvature: float,
+    near_m: float = 2.0,
+    far_m: float = 30.0,
+    samples: int = 96,
+) -> np.ndarray:
+    """Approximate the planner's lateral state as a vehicle-frame road curve."""
+    forward = np.linspace(near_m, far_m, samples, dtype=np.float64)
+    delta = forward - near_m
+    slope = np.tan(float(yaw_rad))
+    quadratic = 0.5 * float(curvature) * np.power(1.0 + slope * slope, 1.5)
+    lateral = float(cte_m) + slope * delta + quadratic * delta * delta
+    return np.column_stack((forward, lateral, np.zeros_like(forward)))
+
+
+def v3_fixed_fusion_state(row: dict[str, str]) -> tuple[float, float, float]:
+    visionpilot = np.array(
+        [
+            telemetry_value(row, "vp_cte_m"),
+            telemetry_value(row, "vp_yaw_rad"),
+            telemetry_value(row, "vp_curvature"),
+        ],
+        dtype=np.float64,
+    )
+    if row.get("alpamayo_valid") != "1":
+        return tuple(float(value) for value in visionpilot)
+    alpamayo = np.array(
+        [
+            telemetry_value(row, "alpamayo_cte_m"),
+            telemetry_value(row, "alpamayo_yaw_rad"),
+            telemetry_value(row, "alpamayo_curvature"),
+        ],
+        dtype=np.float64,
+    )
+    if row.get("path_valid") != "1":
+        return tuple(float(value) for value in alpamayo)
+    path_confidence = np.clip(telemetry_value(row, "path_inliers") / 30.0, 0.0, 1.0)
+    vision_confidence = max(0.15, float(path_confidence))
+    alpamayo_confidence = max(0.0, telemetry_value(row, "alpamayo_confidence"))
+    weight = min(
+        0.35,
+        alpamayo_confidence / max(1e-6, alpamayo_confidence + vision_confidence),
+    )
+    fused = (1.0 - weight) * visionpilot + weight * alpamayo
+    return tuple(float(value) for value in fused)
+
+
+def draw_dashed_line(
+    draw: ImageDraw.ImageDraw,
+    points: np.ndarray,
+    fill: tuple[int, int, int, int],
+    width: int,
+    dash_points: int = 4,
+) -> None:
+    for start in range(0, len(points) - 1, dash_points * 2):
+        segment = points[start : min(len(points), start + dash_points + 1)]
+        if len(segment) >= 2:
+            draw.line([tuple(point) for point in segment], fill=fill, width=width)
+
+
+def draw_planner_comparison(
+    frame: np.ndarray,
+    telemetry: dict[str, str] | None,
+    demo,
+    context: dict,
+) -> np.ndarray:
+    if telemetry is None:
+        return frame
+    height, width = frame.shape[:2]
+    base = Image.fromarray(frame).convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    states = (
+        (
+            "visionpilot",
+            (
+                telemetry_value(telemetry, "vp_cte_m"),
+                telemetry_value(telemetry, "vp_yaw_rad"),
+                telemetry_value(telemetry, "vp_curvature"),
+            ),
+            VISIONPILOT_ORANGE,
+        ),
+        ("v3", v3_fixed_fusion_state(telemetry), V3_YELLOW),
+        (
+            "v4",
+            (
+                telemetry_value(telemetry, "cte_m"),
+                telemetry_value(telemetry, "yaw_rad"),
+                telemetry_value(telemetry, "curvature"),
+            ),
+            FUSED_GREEN,
+        ),
+    )
+    for name, state, color in states:
+        points = reconstruct_planner_path(*state)
+        pixels, valid = demo.project_vehicle_points(points, context)
+        line = scale_points(pixels, width, height)[valid].round().astype(int)
+        if len(line) < 2:
+            continue
+        if name == "v4":
+            draw.line([tuple(point) for point in line], fill=(*color, 255), width=9)
+            draw.line([tuple(point) for point in line], fill=(245, 255, 248, 245), width=3)
+        else:
+            draw_dashed_line(draw, line, (*color, 245), width=5)
+    return np.asarray(Image.alpha_composite(base, overlay).convert("RGB"))
 
 
 def draw_alpamayo_overlay(
@@ -211,12 +331,44 @@ def draw_header(frame: np.ndarray) -> np.ndarray:
     base = Image.fromarray(frame).convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    draw.rounded_rectangle((14, 14, 590, 120), radius=7, fill=(0, 0, 0, 180))
-    draw.text((30, 26), "LEARNED NEURAL FUSION", font=font(21), fill=(255, 255, 255, 255))
-    draw.line((30, 70, 72, 70), fill=(*ALPAMAYO_BLUE, 255), width=6)
-    draw.text((84, 59), "Alpamayo future trajectory", font=font(16), fill=(255, 255, 255, 255))
-    draw.line((30, 98, 72, 98), fill=(*GROUND_TRUTH_RED, 255), width=4)
-    draw.text((84, 87), "Ground truth (evaluation only)", font=font(16), fill=(255, 255, 255, 255))
+    draw.rounded_rectangle((14, 14, 590, 174), radius=7, fill=(0, 0, 0, 190))
+    draw.text((30, 24), "V4.1 PLANNER PATH COMPARISON", font=font(19), fill=(255, 255, 255, 255))
+    legend = (
+        (FUSED_GREEN, "v4.1 neural fused planner", 58, 8),
+        (V3_YELLOW, "v3 fixed-gate planner", 84, 5),
+        (VISIONPILOT_ORANGE, "VisionPilot pre-fusion estimate", 110, 5),
+        (ALPAMAYO_BLUE, "Alpamayo future trajectory", 136, 5),
+        (GROUND_TRUTH_RED, "Ground truth (evaluation only)", 162, 4),
+    )
+    for color, text, y, line_width in legend:
+        draw.line((30, y, 72, y), fill=(*color, 255), width=line_width)
+        draw.text((84, y - 10), text, font=font(14), fill=(255, 255, 255, 255))
+    return np.asarray(Image.alpha_composite(base, overlay).convert("RGB"))
+
+
+def draw_gate_panel(frame: np.ndarray, telemetry: dict[str, str] | None) -> np.ndarray:
+    if telemetry is None:
+        return frame
+    base = Image.fromarray(frame).convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    left = base.width - 330
+    draw.rounded_rectangle((left, 14, base.width - 14, 142), radius=7, fill=(0, 0, 0, 190))
+    draw.text((left + 16, 24), "ALPAMAYO EXPERT WEIGHT", font=font(15), fill=(255, 255, 255, 255))
+    weights = (
+        ("CTE", telemetry_value(telemetry, "alpamayo_cte_weight", telemetry_value(telemetry, "alpamayo_weight"))),
+        ("YAW", telemetry_value(telemetry, "alpamayo_yaw_weight", telemetry_value(telemetry, "alpamayo_weight"))),
+        ("CURV", telemetry_value(telemetry, "alpamayo_curvature_weight", telemetry_value(telemetry, "alpamayo_weight"))),
+    )
+    for index, (label, value) in enumerate(weights):
+        value = float(np.clip(value, 0.0, 1.0))
+        y = 56 + index * 27
+        draw.text((left + 16, y - 4), label, font=font(13), fill=(220, 226, 232, 255))
+        bar_left = left + 70
+        bar_right = base.width - 62
+        draw.rectangle((bar_left, y, bar_right, y + 11), fill=(68, 75, 82, 230))
+        draw.rectangle((bar_left, y, bar_left + int((bar_right - bar_left) * value), y + 11), fill=(*FUSED_GREEN, 255))
+        draw.text((base.width - 54, y - 5), f"{value:.2f}", font=font(12), fill=(255, 255, 255, 255))
     return np.asarray(Image.alpha_composite(base, overlay).convert("RGB"))
 
 
@@ -278,11 +430,11 @@ def build_canvas(
         Image.fromarray(frame).resize((CANVAS_WIDTH, VIDEO_HEIGHT), Image.Resampling.LANCZOS)
     )
     visual = draw_header(visual)
+    visual = draw_gate_panel(visual, telemetry)
     canvas = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), (10, 13, 17))
     canvas.paste(Image.fromarray(visual), (0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    small = font(14)
     body = font(18)
     label = font(15)
     draw.rectangle((0, VIDEO_HEIGHT, CANVAS_WIDTH, CANVAS_HEIGHT), fill=(10, 13, 17))
@@ -294,8 +446,8 @@ def build_canvas(
     if telemetry is None:
         metrics = [
             "VISIONPILOT  two-frame buffer warm-up",
-            "detections and controls begin on source frame 1",
-            f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | video t={relative_seconds:.1f}s",
+            "PATHS  neural comparison begins on source frame 1",
+            f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m",
         ]
     else:
         cipo = telemetry_value(telemetry, "cipo_distance_m", -1.0)
@@ -316,15 +468,25 @@ def build_canvas(
         )
         departure = lane_departure_state(telemetry, lane_warning_threshold_m)
         departure_text = departure.upper() if departure and departure != "none" else "none"
+        v3_cte, _, _ = v3_fixed_fusion_state(telemetry)
         metrics = [
-            f"VISIONPILOT  speed {speed:.2f} m/s | CIPO {cipo_text} | FUSED CTE {cte:+.2f} m",
-            f"NEURAL GATE  A c/y/k: {cte_weight:.2f}/{yaw_weight:.2f}/{curvature_weight:.2f} | "
-            f"steer {steering:+.3f} | accel {acceleration:+.2f}",
-            f"ALPAMAYO  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
-            f"best-of-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m | {latency:.1f} ms",
+            f"VP  speed {speed:.2f} m/s | CIPO {cipo_text}",
+            f"PATH CTE  v3 {v3_cte:+.2f} -> v4.1 {cte:+.2f} m",
+            f"GATE Alpamayo c/y/k  {cte_weight:.2f}/{yaw_weight:.2f}/{curvature_weight:.2f}",
+            f"CTRL  steer {steering:+.3f} rad | accel {acceleration:+.2f} m/s2",
+            f"ALP  selectedADE {float(result.get('selected_ade_m', result['min_ade_m'])):.3f} m | "
+            f"best-{int(result.get('num_traj_samples', 1))} {float(result['min_ade_m']):.3f} m | {latency:.1f} ms",
         ]
+    metrics_left = 825
+    metrics_width = CANVAS_WIDTH - metrics_left - 18
+    metrics_step = 17 if len(metrics) > 3 else 26
     for index, line in enumerate(metrics):
-        draw.text((825, VIDEO_HEIGHT + 9 + index * 26), line, font=small, fill=(225, 230, 236))
+        draw.text(
+            (metrics_left, VIDEO_HEIGHT + 7 + index * metrics_step),
+            line,
+            font=fit_font(draw, line, metrics_width),
+            fill=(225, 230, 236),
+        )
     return np.asarray(canvas)
 
 
@@ -386,6 +548,7 @@ def main() -> int:
         frame = suppress_stale_lane_warning_hud(frame, clean_frame, departure)
         projected = project_result(demo, active, timestamp_us, context)
         overlaid = draw_alpamayo_overlay(frame, projected)
+        overlaid = draw_planner_comparison(overlaid, telemetry, demo, context)
         relative_seconds = source_frame_id / expected_fps
         fused_frames.append(
             build_canvas(overlaid, active, telemetry, relative_seconds, lane_warning_threshold_m)
@@ -446,11 +609,19 @@ def main() -> int:
         writer.writerows(merged_rows)
 
     metadata = {
-        "title": "Alpamayo 1.5 + VisionPilot learned neural fusion",
+        "title": "Alpamayo 1.5 + VisionPilot v4.1 planner-path neural fusion",
         "fusion_type": "frame-aligned learned mixture-of-experts gate inside the native C++ planner",
         "not_model_weight_fusion": True,
         "native_planning_fusion": True,
         "planner_inputs": "independently neural-gated CTE, yaw, and curvature from both backends",
+        "visualization": {
+            "v4_fused_planner_path": "green solid with white center",
+            "v3_fixed_gate_reconstruction": "yellow dashed",
+            "visionpilot_pre_fusion_reconstruction": "orange dashed",
+            "alpamayo_trajectory": "blue with corridor",
+            "ground_truth": "red, evaluation only",
+            "path_reconstruction": "constant-curvature approximation from the exact planner CTE/yaw/curvature telemetry",
+        },
         "clip_id": shared["clip_id"],
         "shared_camera": shared["camera"],
         "resolution": [CANVAS_WIDTH, CANVAS_HEIGHT],

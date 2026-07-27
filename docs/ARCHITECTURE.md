@@ -12,6 +12,9 @@ gate. `fusion_core` owns the shared-input contract and backend execution; Alpama
 intermediate estimates enter the gate before `Planner::compute_plan`. Steering and acceleration
 are calculated once from the fused lateral state. Rendering happens afterward.
 
+`v4.1.0` does not change that inference boundary. It adds a visual audit layer that reconstructs
+and compares the lateral states used by v4.1, v3 and pre-fusion VisionPilot on the camera image.
+
 The runtime boundary remains intentional: Alpamayo stays in Python/PyTorch and VisionPilot stays in
 C++/ONNX Runtime CUDA. The cross-runtime contract is a strict frame-indexed CSV generated from the
 selected Alpamayo trajectory. It does not use ground-truth future trajectory or dataset egomotion.
@@ -169,6 +172,18 @@ The final camera canvas contains:
 - The red ground-truth future trajectory, explicitly marked as evaluation-only.
 - Alpamayo Chain-of-Causation text, selected ADE, and best-of-N minADE.
 - VisionPilot speed, CIPO distance, steering, acceleration, and wall latency.
+- A solid green, white-centered approximation of the v4.1 neural-fused Planner state.
+- A dashed yellow reconstruction of the v3 fixed-gate state and a dashed orange reconstruction of
+  the pre-fusion VisionPilot state.
+- Three live bars for the Alpamayo CTE, yaw and curvature expert weights.
+
+The three Planner comparison curves are generated from the exact frame-level CTE, yaw and
+curvature telemetry using a documented constant-curvature approximation from 2 m to 30 m. They
+make differences in the Planner input visible, but they must not be interpreted as raw polylines
+emitted by either network or as a simulation of how the recorded camera would react to steering.
+The v3 state is recomputed with the preserved confidence ratio and `0.35` cap. The v4.1 state and
+its controls are the exact values exported by the native C++ pass. Alpamayo's blue path and the red
+ground-truth evaluation path continue to use their original trajectory point sequences.
 
 The merged CSV keeps the frame ID, active Alpamayo output, pre-fusion VisionPilot estimate,
 Alpamayo native guidance, confidence, three learned weights, final fused CTE, controls, path validity,
